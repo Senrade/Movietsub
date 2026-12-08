@@ -1,0 +1,52 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.pyright/
+
+# Virtual environments and local build environments
+.venv/
+venv/
+env/
+.build/
+
+# PyInstaller build output
+build/
+dist/
+*.spec
+
+# Test and coverage output
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE / editor
+.vscode/
+.idea/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Temporary translation/cache files
+*.tmp
+*.bak
+*.srt.tmp
+*.srt.bak
+
+# Claude Code session files and quality-eval results
+.claude/
+
+# Film subtitles used for local testing/eval (not redistributed)
+test/

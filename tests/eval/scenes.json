@@ -1,0 +1,157 @@
+{
+  "films": {
+    "obsession": "test/Obsession.2026.1080p.en.srt",
+    "together": "test/Together (2025)-en.srt",
+    "kohen": "test/Kohen-en.srt"
+  },
+  "note": "Cue numbers are 1-based, counted after ad cues are removed (the same numbering the app uses).",
+  "scenes": [
+    {
+      "id": "O1", "film": "obsession", "cues": [1, 40],
+      "title": "A sincere confession that turns out to be a rehearsal",
+      "tags": ["tone-shift", "speaker-turns", "stutters"],
+      "hard": "#1-20 is a heartfelt love confession to 'Nikki', with no sign yet that it's a rehearsal. At #21 it turns out Bear was practising on friends, and the scene flips into crude, overlapping banter.",
+      "good": ["#1-20 reads as a sincere, moving confession, with nothing that gives the twist away early", "the rehearsed lines address Nikki tenderly (tớ/cậu), while the friends' banter is rough (tao/mày)", "stutters are kept lightly where they show character (T-tớ) and not overdone", "#18 keeps the slip from 'she'll...' to 'you'll lose her'"]
+    },
+    {
+      "id": "O2", "film": "obsession", "cues": [41, 94],
+      "title": "Terrible dating advice",
+      "tags": ["slang-profanity", "quoted-speech", "callbacks", "wordplay"],
+      "hard": "Friends act out imagined dialogue with Nikki (quotes inside quotes), crude jokes ('rock hard, thinking about trivia'), and the line 'All you have is time' that comes back later.",
+      "good": ["the imagined quotes of Nikki use her voice and pronouns, not the friends'", "the crude joke stays crude and still lands as a joke", "'Freaky Nikki' and 'trivia' are rendered the same way every time", "'All you have is time' is worded the same both times it appears (#87, #94)"]
+    },
+    {
+      "id": "O3", "film": "obsession", "cues": [206, 262],
+      "title": "Music-store bickering with leftover caption labels",
+      "tags": ["multi-speaker", "sdh-labels", "overlapping", "couple-register"],
+      "hard": "Four or more people talk over each other; hearing-impaired labels are mixed into lines ('-SARAH:', 'IAN What?'); a couple calls each other 'babe' while a boss scolds them.",
+      "good": ["every speaker label (SARAH, IAN, MAN) is removed and only the spoken words remain", "two-speaker cues keep one speaker per '- ' line", "the couple, the boss and the coworkers each get fitting, distinct pronouns", "jokes like 'Ladies, please' / 'Girls.' keep their mocking tone"]
+    },
+    {
+      "id": "O4", "film": "obsession", "cues": [316, 366],
+      "title": "Karaoke bar: songs in the middle of crude group banter",
+      "tags": ["songs-kept", "slang-profanity", "multi-speaker"],
+      "hard": "The ♪ lyrics must stay in English while the drunk, swearing group around them is translated; there's a 'Slim Shady' joke and a quick goodbye volley.",
+      "good": ["every ♪ cue is identical to the English", "the swearing is natural Vietnamese at the same strength, neither softened nor cruder", "the quoted 'Who's gonna dance when I Slim Shady the whole joint?' mockery still reads as mimicry"]
+    },
+    {
+      "id": "O5", "film": "obsession", "cues": [398, 445],
+      "title": "The car ride ('Do you like me?') and the wish",
+      "tags": ["intimacy", "pronouns", "callbacks", "slang-profanity"],
+      "hard": "Quiet, tense flirting between friends who won't admit their feelings, the 'Freaky Nikki' callback that hurts her, then Bear alone wishing on the willow with a swear in it.",
+      "good": ["Bear and Nikki stay tớ/cậu (they aren't a couple yet)", "'Do you like me?' / 'I think we're good friends' keeps the painful ambiguity", "the wish line keeps both 'more than anyone in the world' (a later callback) and the swear", "the toy's packaging text ('One Wish Willow. Amaze your friends...') reads like product copy"]
+    },
+    {
+      "id": "O6", "film": "obsession", "cues": [828, 852],
+      "title": "After the wish: the tiger's-eye gift",
+      "tags": ["pronoun-shift", "callbacks", "repetition"],
+      "hard": "After the wish, Nikki is obsessively in love and the relationship register has changed; 'You love me more than anyone in the world?' echoes the wish; a run of 'no, no, no'.",
+      "good": ["Bear and Nikki now use couple pronouns (anh/em) consistently", "#843 echoes the wish's wording", "the repeated 'no' lines are trimmed to what's readable without losing the panic"]
+    },
+    {
+      "id": "O7", "film": "obsession", "cues": [1436, 1460],
+      "title": "Sarah's confession ('I was to your left')",
+      "tags": ["callbacks", "speaker-turns", "subtext"],
+      "hard": "Sarah reveals Ian and Nikki's affair and her own feelings, then 'I was to your left' calls back to a party game ('kiss the person on your left') from much earlier.",
+      "good": ["'I was to your left' is understandable as the party-game callback", "Sarah's hesitant flirting ('more chill', 'Like you?') sounds natural, not literal", "speaker turns are right (Sarah confesses, Bear reacts)"]
+    },
+    {
+      "id": "O8", "film": "obsession", "cues": [1686, 1720],
+      "title": "The ending: panic, 'baby', then the closing song",
+      "tags": ["songs-kept", "repetition", "callbacks"],
+      "hard": "'If space is what we need, then take it' calls back to an earlier line, then frantic repeated 'Baby? No, no...' and the end-credits song, which must stay in English.",
+      "good": ["every ♪ cue is identical to the English", "'take space' wording matches the earlier conversation", "the repeated cries are readable, not stuttered nonsense"]
+    },
+    {
+      "id": "T1", "film": "together", "cues": [1, 40],
+      "title": "Prologue and the leaving party",
+      "tags": ["names-only", "multi-speaker", "slang-profanity", "couple-register"],
+      "hard": "Shouted names in the dark (should stay as they are), a child calling 'Daddy', then a couple, a crude best friend ('find a country boy who actually fucks you') and a bro-ish brother.",
+      "good": ["name-only cues ('Simon!', 'Keri!') stay unchanged", "Tim and Millie use anh/em, Millie and her friend use friend pronouns, the brother is blunt bro talk", "the crude line keeps its crudeness"]
+    },
+    {
+      "id": "T2", "film": "together", "cues": [176, 228],
+      "title": "Meeting Jamie at the new school ('boy partner')",
+      "tags": ["colleague-register", "wordplay", "stutters"],
+      "hard": "Polite-but-playful first meeting between new colleagues, Millie fumbling for a word between 'boyfriend' and 'partner' that ends in the awkward 'boy partner', which becomes a running joke.",
+      "good": ["colleague pronouns are polite and consistent (e.g. tôi / cô, tôi / anh)", "the 'boyfriend... partner... boy partner' fumble is funny in Vietnamese and uses the brief's fixed term", "the dry joke about Carol ('dry old bags') lands"]
+    },
+    {
+      "id": "T3", "film": "together", "cues": [518, 545],
+      "title": "Jamie at the door ('I insist you intrude')",
+      "tags": ["callbacks", "wordplay", "multi-speaker"],
+      "hard": "Jamie's witty neighbourly patter, the 'boy partner' callback aimed at Tim, and the 'I don't wanna intrude' / 'I insist you intrude' wordplay.",
+      "good": ["'the boy partner' uses the same term as in T2", "'I insist you intrude' keeps the playful contradiction", "Tim, Millie and Jamie each address the others consistently"]
+    },
+    {
+      "id": "T4", "film": "together", "cues": [688, 704],
+      "title": "Best friend's verdict on Tim ('fucking boring')",
+      "tags": ["slang-profanity", "cultural-reference", "friend-register"],
+      "hard": "Blunt friend talk, a Spice Girls / vinyl anecdote that needs to make sense to a Vietnamese viewer.",
+      "good": ["the friend's bluntness and swearing come through", "the Spice Girls / 'Spice on vinyl' story is clear and sweet", "pronouns between the friends match the brief"]
+    },
+    {
+      "id": "T5", "film": "together", "cues": [786, 806],
+      "title": "The fight ('I'm not your fucking mother')",
+      "tags": ["fight", "pronouns", "subtext"],
+      "hard": "A cruel couple fight with heavy subtext (Tim's dead mother), then an abrupt switch to a polite chat with the neighbour.",
+      "good": ["the couple keep anh/em even while fighting (per the brief), with the cruelty carried by the words", "'Like I'm living with something that's dead' keeps its sting", "the switch to the neighbour's polite register is clean"]
+    },
+    {
+      "id": "T6", "film": "together", "cues": [1058, 1095],
+      "title": "Panic after sawing through their arms",
+      "tags": ["urgency", "short-lines", "slang-profanity"],
+      "hard": "Fast, overlapping panic in very short lines, swearing, then 'Jamie?' calls in an empty house.",
+      "good": ["short lines stay short and urgent", "'Tim, I just sawed through our fucking arms' keeps its shock", "the couple's pronouns stay consistent"]
+    },
+    {
+      "id": "T7", "film": "together", "cues": [1176, 1214],
+      "title": "The ending ('I do')",
+      "tags": ["speaker-turns", "callbacks", "songs-kept"],
+      "hard": "Alternating lines with no speaker names, where it's easy to give a line to the wrong person (this broke before the speaker fix); 'I do' pays off Tim's earlier proposal; the closing quote is a song title.",
+      "good": ["every question is answered by the other person, so anh/em never flips within an exchange", "'Are you sure you want this?' / 'I do' are said by different people, with matching pronouns", "'\"When two become one\"...' stays in English"]
+    },
+    {
+      "id": "K1", "film": "kohen", "cues": [1, 40],
+      "title": "Opening narration, job hunting, interview call",
+      "tags": ["narration-register", "honorifics", "friend-register"],
+      "hard": "Solemn first-person narration, then two young women chatting (cheeky, close), then a formal interview where names are called with '-san'.",
+      "good": ["the narration uses a reflective 'tôi' (not tao)", "the two friends use consistent friend pronouns", "'-san' / '-kun' are handled consistently (dropped or kept per the brief)", "the interview lines sound formal and polite"]
+    },
+    {
+      "id": "K2", "film": "kohen", "cues": [95, 140],
+      "title": "Takeuchi's offer, a confession, and a flashback",
+      "tags": ["emotional", "on-screen-text", "time-jump"],
+      "hard": "A quiet, serious proposal ('Come live with me'), a philosophical line about the dead and the absent, then a flashback with bracketed on-screen phone messages and playful teenagers.",
+      "good": ["'Come live with me' and the dead/absent line carry the weight of the scene", "bracketed on-screen text is translated as text, not as a sound description", "the flashback teens sound young and playful"]
+    },
+    {
+      "id": "K3", "film": "kohen", "cues": [450, 470],
+      "title": "Teen couple: exam promise and a teasing kiss",
+      "tags": ["intimacy", "nicknames", "cute-register"],
+      "hard": "A tender, playful teen couple, the nickname 'Nana-chan', '~' tildes for a sing-song tone.",
+      "good": ["the couple's pronouns are tender and consistent", "'Nana-chan' is kept consistently", "the playful tone (tildes, teasing) survives"]
+    },
+    {
+      "id": "K4", "film": "kohen", "cues": [590, 618],
+      "title": "Yano says he'll abandon everyone",
+      "tags": ["confrontation", "male-friends", "emotional"],
+      "hard": "Two male friends: one makes a dark confession ('I killed my mom'), the other pushes back angrily about Takahashi.",
+      "good": ["the friends' pronouns fit two young men in a heated talk and stay consistent", "'I killed my mom' / 'always hurt people I hold dear' keep their gravity", "split sentences across cues (#600-603, #606-607) read naturally"]
+    },
+    {
+      "id": "K5", "film": "kohen", "cues": [787, 840],
+      "title": "Takeuchi confronts Yamamoto; her secret",
+      "tags": ["hostile-register", "on-screen-text", "emotional-monologue"],
+      "hard": "Hostile questioning ('So did you sleep with him?'), a bartender's polite aside, then a long quiet monologue about meeting Yano 'with the intention of dying'.",
+      "good": ["hostility comes through in word choice and pronouns", "the bartender sounds like a polite stranger", "the monologue is gentle and clear, with the split sentences flowing across cues"]
+    },
+    {
+      "id": "K6", "film": "kohen", "cues": [1026, 1045],
+      "title": "Telling off a friend's mother",
+      "tags": ["elder-address", "family", "emotional"],
+      "hard": "A young man bluntly scolds an older woman (his friend's mother) on that friend's behalf, then begs forgiveness.",
+      "good": ["he addresses the mother with an age-appropriate term even while being rude (e.g. cô/bác), not as a peer", "the bluntness ('aren't you the worst?') comes through", "the shift to 'Forgive us' is moving"]
+    }
+  ]
+}
