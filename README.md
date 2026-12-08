@@ -33,6 +33,7 @@ You can also drop `.srt` files straight onto `SubTrans.exe`, which starts transl
   Any other OpenAI-compatible service also works (LM Studio, Ollama's `/v1`, …). Click **Load models** to list what the endpoint offers. When the service shows prices, as OpenRouter does, only the free models are listed.
 - Double-click a file to correct its movie title. The title is guessed from the file name (`Obsession.2026.1080p.en.srt` → *Obsession (2026)*) and given to the model as context.
 - **Translate**. Each output is saved next to the source file, or in the folder you choose under **Save to**. `Movie.en.srt` becomes `Movie.vi.srt`.
+- **Send feedback...** (bottom of the window) is for reporting a line that reads badly, a bug or an idea. It opens a pre-filled GitHub issue that you check and submit yourself, or copies the report to the clipboard. The report can include the last run's log, which never contains your API key. Nothing is sent from the app.
 
 ### Free-tier limits, and resuming
 
