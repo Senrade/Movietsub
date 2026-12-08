@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
-"""subtrans - translate .srt subtitles into natural Vietnamese with Claude (or any
-OpenAI-compatible model, e.g. a local freellmapi).
+"""subtrans - translate .srt subtitles into natural Vietnamese with free AI models, through any
+OpenAI-compatible service: a local freellmapi (default), OpenRouter's free models, and so on.
 
-    python subtrans.py "Movie.2026.1080p.en.srt"      -> Movie.2026.1080p.vi.srt
-    python subtrans.py a.srt b.srt --fast              several files, fast mode (2x price)
-    python subtrans.py movie.srt --endpoint https://my-gateway.example --api-key TOKEN
-    python subtrans.py movie.srt --endpoint http://localhost:31415/v1 --api-key KEY --model auto
+    python subtrans.py "Movie.2026.1080p.en.srt"      -> Movie.2026.1080p.vi.srt  (freellmapi)
+    python subtrans.py movie.srt --api-key KEY --model auto:smart
+    python subtrans.py movie.srt --endpoint https://openrouter.ai/api/v1 --api-key KEY
 
 Timings are copied from the source file untouched; only the text is translated. Song lyrics
 (cues marked with ♪) are kept in the original language unless --translate-songs is given.
-The API format (Claude or OpenAI-compatible) is detected from the endpoint, the movie title is
-guessed from the file name, and an unfinished run resumes where it stopped. Credentials:
---api-key, or ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / `ant auth login` for Claude, or
-OPENAI_API_KEY for OpenAI-compatible endpoints.
-For the window version run gui.py (or SubTrans.exe).
+The movie title is guessed from the file name, and an unfinished run (cancelled, or stopped by
+a free tier's daily limit) resumes where it stopped. Key: --api-key, or OPENROUTER_API_KEY /
+OPENAI_API_KEY. For the window version run gui.py (or SubTrans.exe).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import random
@@ -26,24 +24,25 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-# The Anthropic SDK is imported on first use (see sdk()): it takes seconds to load.
+__version__ = "2.0.0"
 
-ANTHROPIC, OPENAI, AUTO = "anthropic", "openai", "auto"
-DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_MODELS = {ANTHROPIC: DEFAULT_MODEL, OPENAI: "auto"}  # "auto" = freellmapi's routing
-OFFICIAL_ANTHROPIC = "https://api.anthropic.com"
-# Server-side refusal fallback: if a safety classifier declines a batch (false positives happen
-# on violent/explicit dialogue), the API re-runs it on a fallback model inside the same call.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = ("claude-opus-5", "claude-sonnet-5-5", "claude-fable-5")
+# Free services that speak the OpenAI chat API (name, API address).
+SERVICES = [
+    ("freellmapi (desktop app)", "http://localhost:31415/v1"),
+    ("freellmapi (server)", "http://localhost:3001/v1"),
+    ("OpenRouter (free models)", "https://openrouter.ai/api/v1"),
+]
+DEFAULT_ENDPOINT = SERVICES[0][1]
 CONTEXT_CUES = 16  # neighbouring cues shown (untranslated) on each side of a batch
-# USD per million tokens (input, output, cache read) - only used for the cost estimate.
-PRICES = {"claude-opus-5-5": (4.0, 20.0, 0.20), "claude-sonnet-5-5": (2.0, 10.0, 0.10)}
+SMALL_PIECE, SMALL_CONTEXT = 5, 4  # batch pieces and context after a "request too large"
 
 BRIEF_PROMPT = """\
 You are the lead subtitler preparing a Vietnamese subtitle translation of a film. You will read the \
@@ -123,53 +122,37 @@ SONG_TRANSLATE = (
     "Song lyrics: translate for sense and flow rather than rhyme, and keep them in italics with ♪."
 )
 
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "translations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                # speaker/listener come before text on purpose: committing to who is talking
-                # to whom first keeps xưng hô consistent (they are not written to the file)
-                "properties": {
-                    "id": {"type": "integer"},
-                    "speaker": {"type": "string"},
-                    "listener": {"type": "string"},
-                    "text": {"type": "string"},
-                },
-                "required": ["id", "speaker", "listener", "text"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["translations"],
-    "additionalProperties": False,
-}
-
-
+# speaker/listener come before text on purpose: committing to who is talking to whom first
+# keeps xưng hô consistent (they are not written to the file)
 JSON_REPLY_HINT = (
     'Reply with only a JSON object, no other text: {"translations": [{"id": <id>, '
     '"speaker": "<who speaks>", "listener": "<to whom>", "text": "<Vietnamese subtitle>"}, ...]}'
 )
 
 
+def default_model(endpoint: str | None) -> str:
+    """'' when the service has no sensible default (the user must pick one)."""
+    url = (endpoint or DEFAULT_ENDPOINT).lower()
+    if "openrouter.ai" in url:
+        return "openrouter/free"  # OpenRouter's router over its free models
+    if re.match(r"(https?://)?(localhost|127\.)", url):
+        return "auto"  # freellmapi's routing
+    return ""
+
+
 @dataclass
 class Settings:
-    provider: str = AUTO  # API format: AUTO (detected), ANTHROPIC (Claude) or OPENAI (compatible)
-    endpoint: str | None = None  # None = official Anthropic API; else a gateway / OpenAI-compatible URL
-    api_key: str | None = None  # key or gateway token; None = the SDK's normal env/profile lookup
-    model: str | None = None  # None = DEFAULT_MODELS[format]
-    effort: str = "low"  # Claude thinking effort per batch: low | medium | high
-    fast: bool = False  # Claude fast mode: quicker output at 2x price (official API only)
-    batch: int | None = None  # cues per request (None: 30 for Claude, 20 for others)
-    workers: int | None = None  # parallel requests (None: 20 for Claude, 4 for others)
+    endpoint: str | None = None  # OpenAI-compatible API address (None: freellmapi desktop)
+    api_key: str | None = None  # None: OPENROUTER_API_KEY / OPENAI_API_KEY from the environment
+    model: str | None = None  # None: the service's default (freellmapi: auto)
+    batch: int | None = None  # cues per request (None: 20; 40 on OpenRouter - 50 free requests/day)
+    workers: int | None = None  # parallel requests (None: 4 - free tiers have tight rate limits)
     translate_songs: bool = False
     limit: int | None = None  # only the first N cues (testing)
     cache_dir: Path | str | None = None  # keep unfinished-run progress here (None: no resume)
 
-    def model_id(self, kind: str) -> str:
-        return (self.model or "").strip() or DEFAULT_MODELS[kind]
+    def model_id(self) -> str:
+        return (self.model or "").strip() or default_model(self.endpoint)
 
 
 # ---------------------------------------------------------------- SRT in / out
@@ -303,10 +286,35 @@ def split_line(line: str) -> list[str]:
     return [line[:best].rstrip(), line[best + 1:].lstrip()]
 
 
-# ---------------------------------------------------------------- Claude
+# ---------------------------------------------------------------- quality guard
+
+# Scripts a Vietnamese subtitle never needs. Free models (Qwen, DeepSeek, GLM...) sometimes
+# slip into Chinese mid-sentence; others answer in Russian, Thai, Korean...
+FOREIGN_SCRIPT = re.compile("[Ѐ-ӿ֐-ۿ฀-๿぀-ヿ"
+                            "㐀-鿿가-힯豈-﫿]")
+VI_MARKS = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.I)
+WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+
+def bad_translation(src: str, out: str) -> str | None:
+    """Why a returned subtitle can't be used (None = fine): text in another script, or the
+    English left untranslated - the two ways weak models fail without saying so."""
+    if FOREIGN_SCRIPT.search(out) and not FOREIGN_SCRIPT.search(src):
+        return "another language"
+    plain = lambda t: WORD.findall(re.sub(r"<[^>]+>|\[[^\]]*\]", " ", t).lower())  # noqa: E731
+    out_words = plain(out)
+    src_words = set(plain(src))
+    common = [w for w in WORD.findall(re.sub(r"<[^>]+>", " ", src)) if w[0].islower()]
+    if (len(out_words) >= 3 and len(common) >= 2 and not VI_MARKS.search(out)
+            and sum(w in src_words for w in out_words) >= 0.8 * len(out_words)):
+        return "left in English"
+    return None
+
+
+# ---------------------------------------------------------------- errors
 
 class ModelStop(Exception):
-    """The model stopped without a usable answer (refusal or max_tokens)."""
+    """The model stopped without a usable answer (empty reply or output limit)."""
 
 
 class Cancelled(Exception):
@@ -314,23 +322,32 @@ class Cancelled(Exception):
 
 
 class EndpointError(Exception):
-    """The endpoint answered, but not like the API it should be (wrong URL, a web page...)."""
+    """The endpoint answered, but not like an AI API (wrong URL, a web page...)."""
 
 
 class TranslationFailed(Exception):
     """Too many cues failed: the output would be mostly untranslated, so it is not written."""
 
 
-class APIError(Exception):
-    """An HTTP error answer from an OpenAI-compatible endpoint."""
+class BadOutput(Exception):
+    """The model kept returning unusable subtitles (another language, or English left as is)."""
 
-    def __init__(self, status_code: int, message: str):
+
+class APIError(Exception):
+    """An HTTP error answer from the endpoint. `quota`: the service asked for a wait too long to
+    sit out (a free tier's daily limit) - retrying the other batches is pointless."""
+
+    def __init__(self, status_code: int, message: str, quota: bool = False):
         super().__init__(f"{status_code}: {message}")
-        self.status_code, self.message = status_code, message
+        self.status_code, self.message, self.quota = status_code, message, quota
+
+
+class SetupError(Exception):
+    """Settings that can't work (e.g. no model chosen for a service without a default)."""
 
 
 class ConnectionFailed(Exception):
-    """An OpenAI-compatible endpoint couldn't be reached, even after retries."""
+    """The endpoint couldn't be reached, even after retries."""
 
 
 class NotAnAPI(Exception):
@@ -340,42 +357,22 @@ class NotAnAPI(Exception):
 MAX_FAILED_SHARE = 0.3  # more failed cues than this and the file is not written at all
 CACHE_DAYS = 30  # unfinished-run caches older than this are deleted
 
-_anthropic = None
-
-
-def sdk():
-    """The Anthropic SDK, imported on first use. It takes a few seconds to load, so the window
-    can open first (the GUI warms it up in the background)."""
-    global _anthropic
-    if _anthropic is None:
-        import anthropic
-        _anthropic = anthropic
-    return _anthropic
-
 
 def status_of(e: BaseException) -> int | None:
     return getattr(e, "status_code", None)
 
 
-def is_connection_error(e: BaseException) -> bool:
-    if isinstance(e, ConnectionFailed):
-        return True
-    return _anthropic is not None and isinstance(e, _anthropic.APIConnectionError)
+def too_large(e: BaseException) -> bool:
+    """The request is over the routed model's size limit (413, or a 400 about context length)."""
+    status, msg = status_of(e), str(getattr(e, "message", "") or e).lower()
+    return status == 413 or (status in (400, 422) and any(
+        w in msg for w in ("context", "too long", "too large", "reduce the")))
 
 
 def is_fatal(e: BaseException) -> bool:
-    """Errors that no retry, fallback or skipped brief can fix: stop the whole run."""
-    if status_of(e) in (401, 403, 404) or is_connection_error(e) or isinstance(e, EndpointError):
-        return True
-    return isinstance(e, TypeError) and "auth" in str(e).lower()  # SDK: no credentials at all
-
-
-def wrong_format(e: BaseException) -> bool:
-    """Does this error suggest the endpoint speaks the other API format (no such route, a page)?"""
-    if isinstance(e, (EndpointError, NotAnAPI)) or status_of(e) in (404, 405):
-        return True
-    return status_of(e) is None and not (
-        is_connection_error(e) or isinstance(e, (ModelStop, Cancelled, TypeError)))
+    """Errors that no retry or skipped brief can fix: stop the whole run (progress is cached)."""
+    return (status_of(e) in (401, 402, 403, 404) or isinstance(e, (ConnectionFailed, EndpointError))
+            or getattr(e, "quota", False))
 
 
 def parse_reply(text: str):
@@ -393,91 +390,111 @@ def parse_reply(text: str):
 
 def not_an_api(endpoint: str | None) -> str:
     return (f"{endpoint} doesn't answer like an AI API - it's probably a web page address. Use the "
-            "API address, which usually ends in /v1 (freellmapi desktop: http://localhost:31415/v1).")
+            f"API address, which usually ends in /v1 (freellmapi desktop: {DEFAULT_ENDPOINT}).")
 
 
-def normalize_endpoint(kind: str, url: str | None) -> str | None:
-    url = (url or "").strip().rstrip("/")
-    if not url:
-        return None
+def normalize_endpoint(url: str | None) -> str:
+    url = (url or "").strip().rstrip("/") or DEFAULT_ENDPOINT
     if "://" not in url:
         url = ("http://" if url.startswith(("localhost", "127.")) else "https://") + url
-    if kind == ANTHROPIC and url.endswith("/v1"):
-        url = url[:-3]  # the Anthropic SDK adds /v1/messages itself
-    if kind == OPENAI:
-        m = re.match(r"(https?://[^/]+)(/.*)?$", url)
-        origin, path = m.group(1), m.group(2) or ""
-        if re.search(r"/v1(/|$)", path):
-            url = origin + path[: path.index("/v1") + 3]  # .../v1/chat/completions -> .../v1
-        elif not path or re.match(r"https?://(localhost|127\.)", origin):
-            # bare host, or a local app's page address pasted from its window
-            # (e.g. freellmapi's http://localhost:31415/models/chat) -> its API root
-            url = origin + "/v1"
+    m = re.match(r"(https?://[^/]+)(/.*)?$", url)
+    if not m:
+        return url
+    origin, path = m.group(1), m.group(2) or ""
+    if re.search(r"/v1(/|$)", path):
+        url = origin + path[: path.index("/v1") + 3]  # .../v1/chat/completions -> .../v1
+    elif not path or re.match(r"https?://(localhost|127\.)", origin):
+        # bare host, or a local app's page address pasted from its window
+        # (e.g. freellmapi's http://localhost:31415/models/chat) -> its API root
+        url = origin + "/v1"
     return url
 
 
-def guess_format(endpoint: str | None, model: str | None) -> str:
-    """First guess of the API format; Translator switches once if the endpoint disagrees."""
-    url = (endpoint or "").strip().lower()
-    if not url or "anthropic.com" in url:
-        return ANTHROPIC
-    return ANTHROPIC if (model or DEFAULT_MODEL).strip().lower().startswith("claude") else OPENAI
+def is_free(model: dict) -> bool:
+    mid = str(model.get("id", ""))
+    if mid.endswith(":free") or mid == "openrouter/free":
+        return True
+    p = model.get("pricing")
+    try:
+        return isinstance(p, dict) and float(p.get("prompt", 1)) == 0 and float(p.get("completion", 1)) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def makes_text(model: dict) -> bool:
+    out = (model.get("architecture") or {}).get("output_modalities")
+    return not out or "text" in out  # e.g. OpenRouter also lists music and image models
 
 
 class OpenAICompat:
-    """Minimal client for OpenAI-compatible chat APIs (freellmapi, OpenRouter, LM Studio...).
-    Built on the HTTP library the Anthropic SDK already ships, so the app needs no second SDK."""
+    """Minimal client for OpenAI-compatible chat APIs (freellmapi, OpenRouter, LM Studio...),
+    on Python's own HTTP library: no SDK to bundle, so the app stays small and starts fast."""
 
     def __init__(self, base_url: str, api_key: str | None, timeout: float = 600, max_retries: int = 4):
-        import httpx2  # comes with the anthropic package
-
-        self.httpx, self.base, self.max_retries = httpx2, base_url.rstrip("/"), max_retries
-        headers = {"content-type": "application/json", "accept": "application/json"}
+        self.base, self.timeout, self.max_retries = base_url.rstrip("/"), timeout, max_retries
+        self.headers = {"content-type": "application/json", "accept": "application/json",
+                        "user-agent": "SubTrans", "x-title": "SubTrans"}
         if api_key:
-            headers["authorization"] = f"Bearer {api_key}"
-        self.http = httpx2.Client(headers=headers, timeout=httpx2.Timeout(timeout, connect=15))
+            self.headers["authorization"] = f"Bearer {api_key}"
+        local = re.match(r"https?://(localhost|127\.)", self.base)
+        # a local service must never go through a system proxy
+        self.opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
 
-    def request(self, method: str, path: str, **kw):
+    def request(self, method: str, path: str, body: dict | None = None, params: dict | None = None):
+        url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(url, data=data, method=method, headers=self.headers)
             try:
-                r = self.http.request(method, self.base + path, **kw)
-            except self.httpx.TransportError as e:  # includes timeouts
+                with self.opener.open(req, timeout=self.timeout) as r:
+                    status, headers, raw = r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                status, headers, raw = e.code, e.headers, e.read()
+            except (OSError, http.client.HTTPException) as e:  # unreachable, reset, timeout
                 if attempt == self.max_retries:
-                    raise ConnectionFailed(str(e) or type(e).__name__) from e
+                    reason = getattr(e, "reason", None) or e
+                    raise ConnectionFailed(str(reason) or type(e).__name__) from e
                 self._wait(attempt, None)
                 continue
-            retryable = r.status_code in (408, 409, 429) or r.status_code >= 500
-            if retryable and attempt < self.max_retries and self._wait(attempt, r.headers.get("retry-after")):
+            retryable = status in (408, 409, 429) or status >= 500
+            retry_after = headers.get("retry-after") if headers else None
+            too_long = retryable and self._too_long(retry_after)
+            if retryable and attempt < self.max_retries and not too_long:
+                self._wait(attempt, retry_after)
                 continue
             try:
-                data = r.json()
+                payload = json.loads(raw.decode("utf-8", errors="replace")) if raw else None
             except ValueError:
-                data = None
-            if r.status_code >= 400:
-                err = (data or {}).get("error") if isinstance(data, dict) else None
-                msg = (err.get("message") if isinstance(err, dict) else err) or r.text[:200]
-                raise APIError(r.status_code, str(msg))
-            if data is None:
-                raise NotAnAPI(r.headers.get("content-type", "no JSON"))
-            return data
+                payload = None
+            if status >= 400:
+                err = payload.get("error") if isinstance(payload, dict) else None
+                msg = (err.get("message") if isinstance(err, dict) else err) or raw[:200].decode(
+                    "utf-8", errors="replace")
+                raise APIError(status, str(msg), quota=too_long)
+            if payload is None:
+                raise NotAnAPI((headers.get("content-type") if headers else None) or "no JSON")
+            return payload
 
     @staticmethod
-    def _wait(attempt: int, retry_after: str | None) -> bool:
-        """Back off before a retry; False when the server asks for a wait too long to be worth it
-        (e.g. a free tier's monthly quota is used up)."""
+    def _too_long(retry_after: str | None) -> bool:
+        """A wait over 2 minutes means a used-up quota (e.g. 50 free requests a day), not a burst."""
+        try:
+            return retry_after is not None and float(retry_after) > 120
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _wait(attempt: int, retry_after: str | None) -> None:
         try:
             delay = float(retry_after) if retry_after else None
         except ValueError:
             delay = None
-        if delay is not None and delay > 120:
-            return False
         time.sleep(delay if delay is not None else min(30.0, 2 ** attempt) * (0.5 + random.random()))
-        return True
 
     def chat(self, payload: dict) -> dict:
-        return self.request("POST", "/chat/completions", json=payload)
+        return self.request("POST", "/chat/completions", payload)
 
-    def models(self) -> list[str]:
+    def models(self) -> list[dict]:
         try:  # freellmapi: only the models that can be called right now
             data = self.request("GET", "/models", params={"available": "true"})
         except APIError as e:
@@ -485,89 +502,52 @@ class OpenAICompat:
                 raise
             data = self.request("GET", "/models")
         items = data.get("data", []) if isinstance(data, dict) else data
-        return [m["id"] for m in items if isinstance(m, dict) and "id" in m]
+        return [m for m in items if isinstance(m, dict) and "id" in m]
 
+
+# ---------------------------------------------------------------- translator
 
 class Translator:
-    # Optional request features. An endpoint that rejects one (a gateway or proxy that doesn't
-    # know Claude's newer parameters) gets it switched off and the request is sent again.
+    # Optional request fields. A service that rejects one gets it switched off and the
+    # request is sent again.
     FEATURE_WORDS = {
-        "fallbacks": ("fallback", "beta"),
-        "format": ("output_config", "format", "json_schema", "response_format"),
-        "effort": ("effort",),
-        "speed": ("speed", "fast"),
-        "cache": ("cache_control",),
+        "format": ("format", "json_schema", "json_object", "response_format"),
         "max_tokens": ("max_tokens", "max_completion_tokens"),
     }
 
     def __init__(self, settings: Settings):
-        self.s = settings
-        self.key = (settings.api_key or "").strip() or None
-        self.auto = settings.provider == AUTO
-        self.detected = not self.auto  # format known (forced, or confirmed by a successful call)
-        self._first: tuple[str, BaseException] | None = None  # (format, error) before a switch
+        s = self.s = settings
+        self.endpoint = normalize_endpoint(s.endpoint)
+        self.model = s.model_id()
+        if not self.model:
+            raise SetupError(f"Choose a model for {self.endpoint} (click Load models to see the "
+                             "free ones).")
+        self.openrouter = "openrouter.ai" in self.endpoint
+        key = (s.api_key or "").strip() or os.environ.get(
+            "OPENROUTER_API_KEY" if self.openrouter else "OPENAI_API_KEY")
+        self.client = OpenAICompat(self.endpoint, key)
+        self.features = set(self.FEATURE_WORDS)
+        self.batch = s.batch or (40 if self.openrouter else 20)
+        self.workers = s.workers or 4
+        self._checked = False
         self.notes: list[str] = []  # features the endpoint turned out not to support
-        self.served: set[str] = set()  # model ids that actually answered (for the quality eval)
+        self.served: set[str] = set()  # model ids that actually answered (shown in the log/eval)
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.reset_usage()
-        self._setup(guess_format(settings.endpoint, settings.model) if self.auto else settings.provider)
-
-    def _setup(self, kind: str) -> None:
-        if kind not in (ANTHROPIC, OPENAI):
-            raise ValueError(f"unknown API format {kind!r}")
-        s, key = self.s, self.key
-        self.kind = kind
-        self.model = s.model_id(kind)
-        self.endpoint = normalize_endpoint(kind, s.endpoint)
-        self.official = kind == ANTHROPIC and self.endpoint is None
-        self._checked = False
-        if kind == ANTHROPIC:
-            kw: dict = {"max_retries": 4}
-            if self.endpoint:  # gateway: send the token both ways, gateways expect one or the other
-                kw["base_url"] = self.endpoint
-                if key:  # the SDK takes one credential: Bearer token, plus the key header by hand
-                    kw.update(auth_token=key, default_headers={"x-api-key": key})
-            elif key:  # a typed key goes to Anthropic, not to an env-configured proxy
-                kw.update(api_key=key, base_url=OFFICIAL_ANTHROPIC)
-            self.client = sdk().Anthropic(**kw)
-            self.features = {"effort", "format", "cache"}
-            if self.model.startswith(FALLBACK_MODELS):
-                self.features.add("fallbacks")
-            if s.fast and self.official:
-                self.features.add("speed")
-        else:
-            if not self.endpoint:
-                raise ValueError("OpenAI-compatible services need an Endpoint "
-                                 "(freellmapi desktop: http://localhost:31415/v1).")
-            self.client = OpenAICompat(self.endpoint, key or os.environ.get("OPENAI_API_KEY"))
-            self.features = {"format", "max_tokens"}
-        self.batch = s.batch or (30 if kind == ANTHROPIC else 20)
-        # free tiers behind OpenAI-compatible proxies have tight rate limits
-        self.workers = s.workers or (20 if kind == ANTHROPIC else 4)
-
-    @property
-    def format_name(self) -> str:
-        return "Claude" if self.kind == ANTHROPIC else "OpenAI-compatible"
 
     def reset_usage(self) -> None:
-        self.usage = {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
+        self.usage = {"input": 0, "output": 0}
 
-    def cost(self) -> float | None:
-        if not self.official or self.model not in PRICES:
-            return None
-        p_in, p_out, p_cache = PRICES[self.model]
-        u = self.usage
-        usd = (u["input"] * p_in + u["cache_write"] * p_in * 1.25 + u["cache_read"] * p_cache
-               + u["output"] * p_out) / 1e6
-        return usd * (2 if "speed" in self.features else 1)
-
-    def _drop_feature(self, e: BaseException) -> bool:
-        """After a 400: switch off what the endpoint complained about. False = nothing left to drop."""
-        if self.official:
-            return False  # the official API supports all of them: a 400 there is a real error
+    def _drop_feature(self, e: BaseException, used: set[str]) -> bool:
+        """After a 400 (or OpenRouter's 404 'no endpoints ... requested parameters'): switch off
+        what the service complained about. False = nothing left to drop."""
         msg = str(getattr(e, "message", "") or e).lower()
+        if status_of(e) == 404 and "parameter" not in msg:
+            return False
         with self.lock:
+            if self.features != used:
+                return True  # a parallel batch already switched something off: just resend
             named = [f for f in self.features if any(w in msg for w in self.FEATURE_WORDS[f])]
             dropped = named or sorted(self.features)  # unclear complaint: fall back to the basics
             if not dropped:
@@ -576,79 +556,27 @@ class Translator:
             self.notes.append(", ".join(dropped))
             return True
 
-    def _switch_format(self, e: BaseException) -> bool:
-        """Auto-detect: the endpoint seems to speak the other format. Switch once."""
-        with self.lock:
-            if self.detected or self._first is not None:
-                return False
-            self._first = (self.kind, e)
-            self._setup(OPENAI if self.kind == ANTHROPIC else ANTHROPIC)
-            return True
-
-    def _give_up_switch(self, e: BaseException) -> None:
-        """The other format failed too: go back and report the first error (it's the clearer one)."""
-        kind, first = self._first
-        with self.lock:
-            self._setup(kind)
-            self.detected = True
-        raise first from e
-
-    def ask(self, system: str, user: str, effort: str, json_reply: bool = False,
-            schema: dict | None = None) -> str:
+    def ask(self, system: str, user: str, json_reply: bool = False, schema: dict | None = None) -> str:
         while True:
             if self.cancel.is_set():
                 raise Cancelled()
             features = set(self.features)
             try:
-                if self.kind == ANTHROPIC:
-                    reply = self._ask_claude(system, user, effort, json_reply, schema, features)
-                else:
-                    reply = self._ask_openai(system, user, json_reply, features)
-                self.detected = True
-                return reply
-            except Exception as e:  # noqa: BLE001 - narrowed right below
-                if status_of(e) == 400 and self._drop_feature(e):
+                return self._ask(system, user, json_reply, features)
+            except APIError as e:
+                if too_large(e):
+                    # some free tiers count the reserved output against a small request limit:
+                    # stop reserving it before calling the request itself too big
+                    with self.lock:
+                        if "max_tokens" in features:
+                            self.features.discard("max_tokens")
+                            continue
+                    raise
+                if e.status_code in (400, 404, 422) and self._drop_feature(e, features):
                     continue
-                if not self.detected and wrong_format(e):
-                    if self._first is None and self._switch_format(e):
-                        continue
-                    if self._first is not None:
-                        self._give_up_switch(e)
-                if not self.detected and self._first is not None:
-                    self.detected = True  # the switched format exists (e.g. a 401): keep it
                 raise
 
-    def _ask_claude(self, system, user, effort, json_reply, schema, features) -> str:
-        block: dict = {"type": "text", "text": system}
-        if "cache" in features:
-            block["cache_control"] = {"type": "ephemeral"}
-        kw: dict = {"model": self.model, "max_tokens": 32000, "system": [block],
-                    "messages": [{"role": "user", "content": user}]}
-        output_config: dict = {}
-        if "effort" in features:
-            output_config["effort"] = effort
-        if json_reply and "format" in features:
-            output_config["format"] = {"type": "json_schema", "schema": schema or SCHEMA}
-        if output_config:
-            kw["output_config"] = output_config
-        if "fallbacks" in features:
-            kw.update(betas=[FALLBACK_BETA], fallbacks="default")
-        if "speed" in features:
-            kw["speed"] = "fast"
-        with self.client.beta.messages.stream(**kw) as stream:
-            msg = stream.get_final_message()
-        u = msg.usage
-        with self.lock:
-            self.served.add(msg.model)
-            self.usage["input"] += u.input_tokens or 0
-            self.usage["output"] += u.output_tokens or 0
-            self.usage["cache_write"] += getattr(u, "cache_creation_input_tokens", 0) or 0
-            self.usage["cache_read"] += getattr(u, "cache_read_input_tokens", 0) or 0
-        if msg.stop_reason in ("refusal", "max_tokens"):
-            raise ModelStop(msg.stop_reason)
-        return "".join(b.text for b in msg.content if b.type == "text")
-
-    def _ask_openai(self, system, user, json_reply, features) -> str:
+    def _ask(self, system, user, json_reply, features) -> str:
         payload: dict = {"model": self.model,
                          "messages": [{"role": "system", "content": system},
                                       {"role": "user", "content": user}]}
@@ -671,79 +599,97 @@ class Translator:
             raise ModelStop("empty reply")
         choice = resp["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise ModelStop("max_tokens")
+            raise ModelStop("output limit")
         content = (choice.get("message") or {}).get("content") or ""
         if isinstance(content, list):  # some servers return content parts
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         return content
 
     def list_models(self) -> list[str]:
-        """Model ids the endpoint offers (for the model picker)."""
-        if self.kind == OPENAI:
-            try:
-                ids = self.client.models()
-            except NotAnAPI as e:
-                raise EndpointError(not_an_api(self.endpoint)) from e
-        else:
-            ids = [m.id for m in self.client.models.list()]
-        auto = sorted(i for i in ids if i.lower().startswith("auto"))
-        return auto + sorted(set(ids) - set(auto), key=str.lower)
+        """Model ids for the picker: the free ones, when the service shows prices (OpenRouter)."""
+        try:
+            items = [m for m in self.client.models() if makes_text(m)]
+        except NotAnAPI as e:
+            raise EndpointError(not_an_api(self.endpoint)) from e
+        if any("pricing" in m for m in items):
+            items = [m for m in items if is_free(m)]
+        ids = [str(m["id"]) for m in items]
+        first = sorted(i for i in ids if i.lower().startswith("auto") or i.lower().endswith("/free"))
+        return first + sorted(set(ids) - set(first), key=str.lower)
 
     def check(self, log: Callable[[str], None] = print) -> None:
-        """Before spending anything: make sure an OpenAI-compatible endpoint really is one and
-        accepts the key (a wrong URL often serves a web page that only fails later, confusingly)."""
-        if self.kind != OPENAI or self._checked:
+        """Before spending anything: make sure the endpoint really is an AI API and accepts the
+        key (a wrong URL often serves a web page that only fails later, confusingly)."""
+        if self._checked:
             return
         try:
             ids = self.list_models()
-        except Exception as e:  # noqa: BLE001 - sorted out below
-            if status_of(e) in (401, 403) or is_connection_error(e):
+        except APIError as e:
+            if e.status_code in (401, 403):
                 raise
-            if not self.detected and self._switch_format(e):
-                return  # maybe it speaks Claude's format; the first real call will tell
-            raise e if isinstance(e, EndpointError) else EndpointError(not_an_api(self.endpoint)) from e
+            ids = []  # some services have no model list: the first real call will tell
+        except EndpointError:
+            raise
         self._checked = True
         if ids and self.model not in ids and not self.model.lower().startswith("auto"):
-            log(f"  note: '{self.model}' isn't in this endpoint's model list - trying it anyway")
+            log(f"  note: '{self.model}' isn't in this service's free model list - trying it anyway")
 
     def brief(self, cues: list[Cue], title: str | None = None) -> str:
         transcript = "\n".join(f"#{i} {c.text.replace(chr(10), ' / ')}" for i, c in enumerate(cues, 1))
         head = f"{title_hint(title)}\n\n" if title else ""
-        return self.ask(BRIEF_PROMPT, f"{head}<transcript>\n{transcript}\n</transcript>", "medium").strip()
+        reply = self.ask(BRIEF_PROMPT, f"{head}<transcript>\n{transcript}\n</transcript>")
+        return re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
 
     def translate_batch(self, system: str, cues: list[Cue], start: int, end: int, skip: set[int]):
         """Returns ({cue index: translation}, [indexes that failed], last error)."""
         todo = [i for i in range(start, end) if i not in skip]
-        done, err = {}, None
+        done, err, small = {}, None, False
         for _ in range(3):
             if not todo:
                 break
-            try:
-                reply = self.ask(system, batch_prompt(cues, start, end, todo), self.s.effort, True)
-                data = parse_reply(reply)
-                items = data["translations"] if isinstance(data, dict) else data
-                for item in items:
-                    i, text = int(item["id"]) - 1, clean(str(item["text"]))
-                    if i in todo and text:
-                        done[i] = text
-            except Cancelled:
-                raise
-            except Exception as e:  # noqa: BLE001 - a bad batch must not sink the whole film
-                if is_fatal(e):
+            # after a "request too large" (free tiers often cap request size far below the
+            # model's context), go on in small pieces with less surrounding context
+            pieces = [todo[k:k + SMALL_PIECE] for k in range(0, len(todo), SMALL_PIECE)] if small else [todo]
+            for piece in pieces:
+                a, b = (piece[0], piece[-1] + 1) if small else (start, end)
+                try:
+                    reply = self.ask(system, batch_prompt(cues, a, b, piece,
+                                                          SMALL_CONTEXT if small else CONTEXT_CUES), True)
+                    data = parse_reply(reply)
+                    items = data["translations"] if isinstance(data, dict) else data
+                    rejected = []
+                    for item in items:
+                        i, text = int(item["id"]) - 1, clean(str(item["text"]))
+                        if i not in piece or not text:
+                            continue
+                        if problem := bad_translation(cues[i].text, text):
+                            rejected.append(problem)
+                        else:
+                            done[i] = text
+                    if rejected:  # asked again below, with only the missing cues
+                        err = BadOutput(f"{len(rejected)} cues came back {rejected[0]}")
+                except Cancelled:
                     raise
-                err = e
+                except Exception as e:  # noqa: BLE001 - a bad batch must not sink the whole film
+                    if is_fatal(e):
+                        raise
+                    err = e
+                    if too_large(e) and not small:
+                        small = True
+                        break
             todo = [i for i in todo if i not in done]
         return done, todo, err
 
 
-def batch_prompt(cues: list[Cue], start: int, end: int, todo: list[int]) -> str:
+def batch_prompt(cues: list[Cue], start: int, end: int, todo: list[int],
+                 context: int = CONTEXT_CUES) -> str:
     def dump(indexes) -> str:
         return "\n".join(
             json.dumps({"id": i + 1, "text": cues[i].text}, ensure_ascii=False) for i in indexes
         )
 
-    before = range(max(0, start - CONTEXT_CUES), start)
-    after = range(end, min(len(cues), end + CONTEXT_CUES))
+    before = range(max(0, start - context), start)
+    after = range(end, min(len(cues), end + context))
     parts = []
     if before:
         parts.append(f"<context_before>\n{dump(before)}\n</context_before>")
@@ -801,7 +747,7 @@ def cache_path(tr: Translator, src: Path, title: str | None) -> Path | None:
     except OSError:
         return None
     h = hashlib.sha256()
-    for part in (src.read_bytes(), tr.s.model_id(ANTHROPIC), tr.s.endpoint or "", tr.s.translate_songs,
+    for part in (src.read_bytes(), tr.model, tr.endpoint, tr.s.translate_songs,
                  title or "", tr.s.limit, BRIEF_PROMPT, TRANSLATE_PROMPT):
         h.update(part if isinstance(part, bytes) else str(part).encode())
         h.update(b"\0")
@@ -838,7 +784,10 @@ def make_brief(tr: Translator, cues: list[Cue], log: Callable[[str], None] = pri
                title: str | None = None) -> str:
     """The whole-film translation brief, or NO_BRIEF when the model can't write one."""
     try:
-        return tr.brief(cues, title)
+        brief = tr.brief(cues, title)
+        if not brief:
+            raise ModelStop("empty brief")
+        return brief
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001 - e.g. a small-context model can't take the whole film
@@ -894,8 +843,6 @@ def translate_file(
         log(f"  brief ready ({time.time() - t0:.0f}s)")
         if brief != NO_BRIEF:
             save_cache(cpath, brief, done_before)
-    if tr.auto:
-        log(f"  API format: {tr.format_name}")
     if show_brief:
         log("\n" + brief + "\n")
 
@@ -919,26 +866,32 @@ def translate_file(
         }
         seen: set = set()
 
-        def keep_finished_and_stop():
-            """On Cancel: keep every batch that already finished, so a re-run doesn't redo it."""
+        def keep_finished(stop: BaseException | None = None):
+            """On Cancel or a fatal error: keep every batch that already finished, so a re-run
+            doesn't redo it."""
             for f in futures:
                 if f.done() and f not in seen and not f.cancelled() and f.exception() is None:
                     done_all.update(f.result()[0])
             save_cache(cpath, brief, done_all)
-            raise Cancelled()
+            if stop is not None:
+                raise stop
 
         for k, fut in enumerate(as_completed(futures), 1):
             seen.add(fut)
             try:
                 done, missing, err = fut.result()
             except Cancelled:
-                keep_finished_and_stop()
+                keep_finished(Cancelled())
+            except Exception as e:  # noqa: BLE001 - fatal (quota used up, auth...): stop here
+                tr.cancel.set()
+                keep_finished()
+                raise e
             for i, text in done.items():
                 out[i] = text
             done_all.update(done)
             save_cache(cpath, brief, done_all)
             if tr.cancel.is_set():
-                keep_finished_and_stop()
+                keep_finished(Cancelled())
             failed += missing
             last_err = err or last_err
             a, b = futures[fut]
@@ -950,7 +903,7 @@ def translate_file(
         pool.shutdown(wait=False, cancel_futures=True)
 
     if tr.notes:
-        log(f"  note: this endpoint doesn't support {'; '.join(dict.fromkeys(tr.notes))} - "
+        log(f"  note: this service doesn't support {'; '.join(dict.fromkeys(tr.notes))} - "
             "continued without it")
     wanted = len(cues) - len(skip)
     if wanted and len(failed) > MAX_FAILED_SHARE * wanted:
@@ -962,46 +915,54 @@ def translate_file(
     dst.write_text(format_srt(cues, out), encoding="utf-8-sig", newline="\r\n")
     if cpath:
         cpath.unlink(missing_ok=True)
-    u, usd = tr.usage, tr.cost()
+    u = tr.usage
     seconds = time.time() - t0
     log(f"  done in {seconds:.0f}s -> {dst}")
-    log(f"  tokens: {u['input'] + u['cache_write'] + u['cache_read']:,} in "
-        f"({u['cache_read']:,} cached), {u['output']:,} out"
-        + (f", ~${usd:.2f}" if usd is not None else ""))
+    models = ", ".join(sorted(tr.served)) or tr.model
+    log(f"  tokens: {u['input']:,} in, {u['output']:,} out  (answered by: {models})")
     if failed:
         log(f"  warning: {len(failed)} cues could not be translated and were left as-is: "
             + ", ".join(str(i + 1) for i in sorted(failed)[:20]))
-    return {"output": dst, "failed": len(failed), "seconds": seconds, "cost": usd}
+    return {"output": dst, "failed": len(failed), "seconds": seconds}
 
 
 def friendly_error(e: BaseException | None, tr: Translator | None = None) -> str:
     if e is None:
         return "unknown error"
-    if isinstance(e, (EndpointError, TranslationFailed)):
+    if isinstance(e, (EndpointError, TranslationFailed, SetupError)):
         return str(e)
-    where = (tr.endpoint or "the Anthropic API") if tr else "the service"
+    where = tr.endpoint if tr else "the service"
     if isinstance(e, NotAnAPI):
         return not_an_api(where)
     model = tr.model if tr else "the model"
     status = status_of(e)
     detail = str(getattr(e, "message", "") or e)[:200]
     if status == 401:
-        return (f"{where} rejected the API key / token. Check that it's complete and that it "
-                "belongs to this endpoint (a gateway token needs the gateway's URL as Endpoint).")
+        return (f"{where} rejected the API key. Check that it's complete and that it belongs to "
+                "this service (freellmapi: the unified key from its Keys page).")
+    if status == 402:
+        return (f"'{model}' isn't free on {where} (it asks for credits). Pick a free model - "
+                f"click Load models. ({detail})")
     if status == 403:
         return f"{where} refused access ({detail})."
+    if status == 404 and "data policy" in detail.lower():
+        return ("OpenRouter's privacy settings block its free models. Allow them at "
+                f"https://openrouter.ai/settings/privacy, then try again. ({detail})")
     if status == 404:
         return (f"{where} has no model '{model}' (or the Endpoint URL is wrong). Click Load "
-                f"to see the models it offers. ({detail})")
+                f"models to see the free ones it offers. ({detail})")
+    if getattr(e, "quota", False):
+        return (f"the free quota on {where} is used up for now ({detail}). Progress is saved: "
+                "translate the same file again later (or with another model) to continue.")
     if status == 429:
         return f"{where} rate-limited the requests even after retries. Try again later. ({detail})"
     if status:
         return f"{where} error {status}: {detail}"
-    if is_connection_error(e):
-        return f"Could not reach {where}. Check the Endpoint URL, that the service is running, and your internet."
-    if isinstance(e, TypeError) and "auth" in str(e).lower():
-        return ("No API key found. Enter one, or for Claude set ANTHROPIC_API_KEY or run "
-                "`ant auth login`.")
+    if isinstance(e, ConnectionFailed):
+        return (f"Could not reach {where}. Check the Endpoint URL, that the service is running "
+                "(freellmapi: is the app open?), and your internet.")
+    if isinstance(e, BadOutput):
+        return f"the model's answer wasn't usable Vietnamese - {e}"
     if isinstance(e, ModelStop):
         return f"the model stopped early ({e})"
     if isinstance(e, ValueError):
@@ -1017,41 +978,42 @@ def default_cache_dir() -> Path:
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    d = Settings()
-    ap = argparse.ArgumentParser(description="Translate .srt subtitles into natural Vietnamese.")
-    ap.add_argument("files", nargs="+", type=Path, help=".srt file(s) to translate")
+    ap = argparse.ArgumentParser(description="Translate .srt subtitles into natural Vietnamese "
+                                 "with free AI models.")
+    ap.add_argument("files", nargs="*", type=Path, help=".srt file(s) to translate")
     ap.add_argument("-o", "--output", type=Path, help="output path (single input only; "
                     "default: <name>.vi.srt next to the input)")
-    ap.add_argument("--endpoint", help="API address: empty = official Anthropic API, or a Claude "
-                    "gateway, or any OpenAI-compatible service (freellmapi: http://localhost:31415/v1)")
-    ap.add_argument("--api-key", help="API key or gateway token (default: from the environment)")
-    ap.add_argument("--model", help=f"model id (default {DEFAULT_MODEL}; freellmapi: auto)")
-    ap.add_argument("--format", choices=[AUTO, ANTHROPIC, OPENAI], default=AUTO,
-                    help="API format (default: detected automatically)")
+    ap.add_argument("--endpoint", help=f"OpenAI-compatible API address (default: freellmapi, "
+                    f"{DEFAULT_ENDPOINT}; OpenRouter: https://openrouter.ai/api/v1)")
+    ap.add_argument("--api-key", help="API key (default: OPENROUTER_API_KEY / OPENAI_API_KEY)")
+    ap.add_argument("--model", help="model id (default: auto on freellmapi, openrouter/free on OpenRouter)")
     ap.add_argument("--title", help="movie title as context (default: guessed from the file name)")
-    ap.add_argument("--fast", action="store_true", help="Claude fast mode: quicker output, 2x price")
     ap.add_argument("--translate-songs", action="store_true",
                     help="translate song lyrics too (default: keep them in the original language)")
-    ap.add_argument("--effort", default=d.effort, choices=["low", "medium", "high"],
-                    help=f"Claude thinking effort per batch (default {d.effort})")
-    ap.add_argument("--batch", type=int, help="cues per request (default 30 Claude / 20 others)")
-    ap.add_argument("--workers", type=int, help="parallel requests (default 20 Claude / 4 others)")
+    ap.add_argument("--batch", type=int, help="cues per request (default 20; 40 on OpenRouter)")
+    ap.add_argument("--workers", type=int, help="parallel requests (default 4)")
     ap.add_argument("--no-resume", action="store_true", help="don't keep or reuse unfinished-run progress")
+    ap.add_argument("--list-models", action="store_true", help="list the service's free models and exit")
     ap.add_argument("--show-brief", action="store_true", help="print the translation brief")
     ap.add_argument("--limit", type=int, help="only translate the first N cues (for testing)")
     args = ap.parse_args()
+    if not args.files and not args.list_models:
+        ap.error("give at least one .srt file")
     if args.output and len(args.files) > 1:
         ap.error("-o/--output only works with a single input file")
     if args.title and len(args.files) > 1:
         ap.error("--title only works with a single input file")
 
-    settings = Settings(provider=args.format, endpoint=args.endpoint, api_key=args.api_key,
-                        model=args.model, effort=args.effort, fast=args.fast, batch=args.batch,
-                        workers=args.workers, translate_songs=args.translate_songs,
+    settings = Settings(endpoint=args.endpoint, api_key=args.api_key, model=args.model,
+                        batch=args.batch, workers=args.workers, translate_songs=args.translate_songs,
                         limit=args.limit, cache_dir=None if args.no_resume else default_cache_dir())
     tr = None
     try:
-        tr = Translator(settings)
+        tr = Translator(Settings(**{**settings.__dict__, "model": args.model or "-"})
+                        if args.list_models else settings)
+        if args.list_models:
+            print("\n".join(tr.list_models()))
+            return
         for src in args.files:
             if not src.is_file():
                 print(f"{src}: file not found, skipped")
@@ -1062,8 +1024,8 @@ def main() -> None:
         print("\ncancelled")
         os._exit(130)  # don't wait for in-flight HTTP requests
     except Exception as e:  # noqa: BLE001 - report API/config problems as one readable line
-        if not (status_of(e) or is_connection_error(e) or isinstance(
-                e, (TypeError, ValueError, RuntimeError, EndpointError, TranslationFailed, NotAnAPI))):
+        if not (status_of(e) or isinstance(e, (SetupError, ConnectionFailed, EndpointError,
+                                               TranslationFailed, NotAnAPI))):
             raise
         sys.exit(friendly_error(e, tr))
 

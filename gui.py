@@ -8,25 +8,56 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import queue
 import re
 import threading
+import webbrowser
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from tkinterdnd2 import DND_FILES, DND_TEXT, TkinterDnD
 
-import subtrans as S
-from subtrans import (AUTO, DEFAULT_MODEL, Cancelled, Settings, Translator, default_output,
-                      friendly_error, guess_title, translate_file)
+from subtrans import (DEFAULT_ENDPOINT, SERVICES, Cancelled, Settings, Translator, __version__,
+                      default_model, default_output, friendly_error, guess_title, translate_file)
 
 APP = "SubTrans"
 CONFIG = Path(os.environ.get("APPDATA", Path.home())) / APP / "config.json"
-QUALITY = {"Standard (fastest)": "low", "Better": "medium", "Best (slowest)": "high"}
-PRESET_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "auto", "auto:smart"]
+ISSUES = "https://github.com/Senrade/Movietsub/issues/new"
+FEEDBACK_KINDS = ["Bad translation", "Something doesn't work", "Idea / request"]
+LOG_LINES = 60  # at most this much of the log goes into a feedback report
+
+
+def feedback_report(kind: str, message: str, endpoint: str, model: str, log: str | None) -> tuple[str, str]:
+    """(title, body) of a GitHub issue. Never contains the API key: only the service address,
+    the model and - if the user ticks it - the run log, which doesn't contain keys either."""
+    first = message.strip().splitlines()[0][:70] if message.strip() else ""
+    title = f"[{kind}] {first}".strip()
+    body = [message.strip() or "(no message)", "", "---",
+            f"SubTrans {__version__} on {platform.system()} {platform.release()}",
+            f"Service: {endpoint or DEFAULT_ENDPOINT} - model: {model or '(default)'}"]
+    if log and log.strip():
+        lines = log.strip().splitlines()[-LOG_LINES:]
+        body += ["", "Log of the last run:", "```", *lines, "```"]
+    return title, "\n".join(body)
+
+
+def issue_url(title: str, body: str, limit: int = 7000) -> str:
+    """A pre-filled 'new issue' page. Long logs are cut so the address stays openable."""
+    url = f"{ISSUES}?title={quote(title)}&body={quote(body)}"
+    while len(url) > limit and "\n" in body:
+        body = body[: body.rindex("\n")]
+        url = f"{ISSUES}?title={quote(title)}&body={quote(body + chr(10) + '(log shortened)')}"
+    return url
+
+
+def preset_models(endpoint: str) -> list[str]:
+    if "openrouter.ai" in endpoint:
+        return ["openrouter/free"]
+    return ["auto", "auto:smart"] if default_model(endpoint) == "auto" else []
 
 
 def load_config() -> dict:
@@ -45,22 +76,20 @@ def save_config(cfg: dict) -> None:
 
 
 def connections_from(cfg: dict) -> tuple[dict, str]:
-    """Saved connections keyed by endpoint ("" = official Anthropic API), and the current one.
-    Converts the per-service settings of earlier versions."""
+    """Saved connections keyed by endpoint, and the current one. Converts the settings of
+    earlier versions, and leaves out their paid Claude connections (the official API, saved as
+    "", and Claude gateways): this version only uses free OpenAI-compatible services."""
     if "connections" in cfg:
-        return dict(cfg["connections"]), cfg.get("endpoint", "")
-    conns: dict = {}
-    for kind, prof in (cfg.get("profiles") or {}).items():
-        ep = (prof.get("endpoint") or "").strip()
-        conns[ep] = {k: prof[k] for k in ("api_key", "model", "models") if prof.get(k)}
-    if cfg.get("api_key") and "" not in conns:
-        conns[""] = {"api_key": cfg["api_key"]}
-    current = ((cfg.get("profiles") or {}).get(cfg.get("provider"), {}).get("endpoint") or "").strip()
-    return conns, current
-
-
-def default_model_for(endpoint: str) -> str:
-    return "auto" if re.match(r"(https?://)?(localhost|127\.)", endpoint) else DEFAULT_MODEL
+        conns, current = dict(cfg["connections"]), cfg.get("endpoint", "")
+    else:
+        conns = {}
+        for prof in (cfg.get("profiles") or {}).values():
+            ep = (prof.get("endpoint") or "").strip()
+            conns[ep] = {k: prof[k] for k in ("api_key", "model", "models") if prof.get(k)}
+        current = ((cfg.get("profiles") or {}).get(cfg.get("provider"), {}).get("endpoint") or "").strip()
+    conns = {ep: c for ep, c in conns.items()
+             if ep and not str(c.get("model") or "").lower().startswith("claude")}
+    return conns, current if current in conns else DEFAULT_ENDPOINT
 
 
 def drop_paths(data: str, is_file_list: bool, splitlist) -> list[Path]:
@@ -106,8 +135,8 @@ class App:
         self.last_dir = start_folder(cfg)
         self.connections, current = connections_from(cfg)
 
-        root.title(f"{APP} - Vietnamese subtitles")
-        root.geometry(cfg.get("geometry", "800x860"))
+        root.title(f"{APP} {__version__} - Vietnamese subtitles")
+        root.geometry(cfg.get("geometry", "800x900"))
         root.minsize(680, 760)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         style = ttk.Style()
@@ -126,7 +155,7 @@ class App:
         files_box = ttk.LabelFrame(main, text=" Subtitle files - drop .srt files or folders here "
                                    "(double-click a file to edit its movie title) ", padding=8)
         files_box.pack(fill="x")
-        self.listbox = tk.Listbox(files_box, height=5, selectmode="extended", activestyle="none",
+        self.listbox = tk.Listbox(files_box, height=4, selectmode="extended", activestyle="none",
                                   borderwidth=1, relief="solid", highlightthickness=0,
                                   font=("Segoe UI", 10))
         self.listbox.pack(fill="both", expand=True)
@@ -157,12 +186,11 @@ class App:
         self.endpoint_box.grid(row=0, column=1, sticky="ew")
         for ev in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
             self.endpoint_box.bind(ev, lambda e: self.switch_endpoint())
-        ttk.Label(con, style="Hint.TLabel", wraplength=600, justify="left",
-                  text="Empty = the official Anthropic API. Or a Claude gateway, or any OpenAI-compatible "
-                       "service (freellmapi desktop: http://localhost:31415/v1). The format is detected "
-                       "automatically.").grid(row=1, column=1, sticky="w")
+        ttk.Label(con, style="Hint.TLabel", wraplength=660, justify="left",
+                  text="freellmapi: localhost:31415/v1 · OpenRouter: openrouter.ai/api/v1 · "
+                       "any OpenAI-compatible API").grid(row=1, column=1, sticky="w")
 
-        ttk.Label(con, text="API key / token").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
+        ttk.Label(con, text="API key").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
         k_row = ttk.Frame(con)
         k_row.grid(row=2, column=1, sticky="ew", pady=(6, 0))
         k_row.columnconfigure(0, weight=1)
@@ -173,9 +201,9 @@ class App:
         ttk.Checkbutton(k_row, text="Show", variable=self.show_key,
                         command=lambda: self.key_entry.config(show="" if self.show_key.get() else "•")
                         ).grid(row=0, column=1, padx=(6, 0))
-        ttk.Label(con, style="Hint.TLabel", wraplength=600, justify="left",
-                  text="Saved on this PC, for this endpoint only. Empty with the Anthropic API = "
-                       "ANTHROPIC_API_KEY / ant auth login.").grid(row=3, column=1, sticky="w")
+        ttk.Label(con, style="Hint.TLabel", wraplength=660, justify="left",
+                  text="Saved on this PC, for this endpoint only. Free OpenRouter keys: "
+                       "openrouter.ai/keys").grid(row=3, column=1, sticky="w")
 
         ttk.Label(con, text="Model").grid(row=4, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
         m_row = ttk.Frame(con)
@@ -186,27 +214,18 @@ class App:
         self.model_box.grid(row=0, column=0, sticky="ew")
         self.btn_models = ttk.Button(m_row, text="Load models", command=self.load_models)
         self.btn_models.grid(row=0, column=1, padx=(6, 0))
+        ttk.Label(con, style="Hint.TLabel", wraplength=660, justify="left",
+                  text="freellmapi: auto or auto:smart · OpenRouter: openrouter/free or a :free "
+                       "model").grid(row=5, column=1, sticky="w")
 
         # --- options
         opts = ttk.LabelFrame(main, text=" Options ", padding=8)
         opts.pack(fill="x", pady=(10, 0))
         opts.columnconfigure(1, weight=1)
 
-        ttk.Label(opts, text="Quality").grid(row=0, column=0, sticky="w", padx=(0, 10))
-        self.quality = tk.StringVar(value=cfg.get("quality", "Standard (fastest)"))
-        if self.quality.get() not in QUALITY:
-            self.quality.set("Standard (fastest)")
-        q_row = ttk.Frame(opts)
-        q_row.grid(row=0, column=1, sticky="w")
-        ttk.Combobox(q_row, textvariable=self.quality, values=list(QUALITY), state="readonly",
-                     width=20).pack(side="left")
-        self.fast = tk.BooleanVar(value=cfg.get("fast", False))
-        self.fast_check = ttk.Checkbutton(q_row, text="Fast mode (Anthropic API, 2x price)",
-                                          variable=self.fast)
-        self.fast_check.pack(side="left", padx=(14, 0))
         self.songs = tk.BooleanVar(value=cfg.get("translate_songs", False))
-        ttk.Checkbutton(q_row, text="Translate song lyrics", variable=self.songs).pack(
-            side="left", padx=(14, 0))
+        ttk.Checkbutton(opts, text="Translate song lyrics (otherwise sung lines stay in the original "
+                        "language)", variable=self.songs).grid(row=0, column=0, columnspan=2, sticky="w")
 
         ttk.Label(opts, text="Save to").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0))
         self.outdir = tk.StringVar(value=cfg.get("output_dir", ""))
@@ -239,6 +258,14 @@ class App:
                                     borderwidth=1, relief="solid", wrap="word")
         self.log_box.pack(fill="both", expand=True, pady=(8, 0))
 
+        # --- feedback
+        fb = ttk.Frame(main)
+        fb.pack(fill="x", pady=(8, 0), side="bottom", before=self.log_box)  # never squeezed out
+        ttk.Label(fb, style="Hint.TLabel", text="A line that reads badly, a bug, an idea? Tell me - "
+                  "it's how the translations get better.").pack(side="left")
+        self.btn_feedback = ttk.Button(fb, text="Send feedback...", command=self.open_feedback)
+        self.btn_feedback.pack(side="right")
+
         root.drop_target_register(DND_FILES, DND_TEXT)
         root.dnd_bind("<<DropEnter>>", self.on_drag_enter)
         root.dnd_bind("<<DropPosition>>", lambda e: e.action)
@@ -249,8 +276,6 @@ class App:
         self.show_connection(current)
         self.add_files(files)
         self.refresh_hint()
-        # the window is up: load the Claude SDK in the background (takes a few seconds)
-        threading.Thread(target=S.sdk, daemon=True).start()
         if autostart and self.files:
             root.after(300, self.start)
 
@@ -368,10 +393,10 @@ class App:
         conn = self.connections.get(endpoint, {})
         self.endpoint.set(endpoint)
         self.api_key.set(conn.get("api_key", ""))
-        self.model.set(conn.get("model") or default_model_for(endpoint))
-        self.model_box.config(values=conn.get("models") or PRESET_MODELS)
-        self.endpoint_box.config(values=sorted(e for e in self.connections if e))
-        self.fast_check.config(state="normal" if not endpoint else "disabled")
+        self.model.set(conn.get("model") or default_model(endpoint))
+        self.model_box.config(values=conn.get("models") or preset_models(endpoint))
+        presets = [url for _, url in SERVICES]
+        self.endpoint_box.config(values=presets + sorted(e for e in self.connections if e not in presets))
 
     def save_connection(self) -> None:
         if self.cur_endpoint is None:
@@ -402,13 +427,7 @@ class App:
 
         def fetch():  # background thread: must not touch Tk, hands the result over via `box`
             try:
-                try:
-                    ids = tr.list_models()
-                except Exception as e:  # noqa: BLE001 - maybe it speaks the other API format
-                    if not S.wrong_format(e) or not tr._switch_format(e):
-                        raise
-                    ids = tr.list_models()
-                box.put(("ok", ids))
+                box.put(("ok", tr.list_models()))
             except Exception as e:  # noqa: BLE001 - shown in the log
                 box.put(("error", friendly_error(e, tr)))
 
@@ -434,15 +453,14 @@ class App:
             self.model_box.config(values=data)
             if data and self.model.get() not in data:
                 self.model.set(data[0])
-        self.log(f"{len(data)} models available - pick one in the Model list.")
+        self.log(f"{len(data)} free models available - pick one in the Model list." if data else
+                 "This service lists no free models - type a model id instead.")
 
     # ------------------------------------------------------------ running
     def settings(self) -> Settings:
-        endpoint = self.endpoint.get().strip()
-        return Settings(provider=AUTO, endpoint=endpoint or None,
+        return Settings(endpoint=self.endpoint.get().strip() or None,
                         api_key=self.api_key.get().strip() or None,
                         model=self.model.get().strip() or None,
-                        effort=QUALITY[self.quality.get()], fast=self.fast.get() and not endpoint,
                         translate_songs=self.songs.get(), limit=self.limit,
                         cache_dir=CONFIG.parent / "cache")
 
@@ -450,7 +468,6 @@ class App:
         self.switch_endpoint()
         self.save_connection()
         save_config({"endpoint": self.cur_endpoint or "", "connections": self.connections,
-                     "quality": self.quality.get(), "fast": self.fast.get(),
                      "translate_songs": self.songs.get(), "output_dir": self.outdir.get(),
                      "geometry": self.root.geometry(), "last_dir": self.last_dir})
 
@@ -470,7 +487,7 @@ class App:
         except Exception as e:  # e.g. invalid client options
             self.finish(error=friendly_error(e))
             return
-        self.log(f"Using {self.translator.endpoint or 'the Anthropic API'} - model {self.translator.model}")
+        self.log(f"Using {self.translator.endpoint} - model {self.translator.model}")
         outdir = Path(self.outdir.get()) if self.outdir.get() else None
         jobs = [(f, self.titles.get(f) or None) for f in self.files]
         threading.Thread(target=self.work, args=(self.translator, jobs, outdir, self.q),
@@ -593,6 +610,58 @@ class App:
         self.log_box.config(state="normal")
         self.log_box.delete("1.0", "end")
         self.log_box.config(state="disabled")
+
+    # ------------------------------------------------------------ feedback
+    def open_feedback(self) -> None:
+        """A small form; 'Open on GitHub' fills in a new issue that the user submits themselves.
+        Nothing is sent from the app."""
+        win = tk.Toplevel(self.root)
+        win.title(f"{APP} - feedback")
+        win.transient(self.root)
+        win.resizable(True, True)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="What is it about?").pack(anchor="w")
+        kind = tk.StringVar(value=FEEDBACK_KINDS[0])
+        ttk.Combobox(frame, textvariable=kind, values=FEEDBACK_KINDS, state="readonly",
+                     width=28).pack(anchor="w", pady=(2, 8))
+        ttk.Label(frame, wraplength=460, justify="left",
+                  text="Your message. For a bad translation, paste the line number, the English, what "
+                       "the app wrote and what it should say.").pack(anchor="w")
+        text = tk.Text(frame, height=9, width=64, wrap="word", font=("Segoe UI", 10),
+                       borderwidth=1, relief="solid")
+        text.pack(fill="both", expand=True, pady=(2, 8))
+        log = self.log_box.get("1.0", "end").strip()
+        with_log = tk.BooleanVar(value=bool(log))
+        ttk.Checkbutton(frame, variable=with_log, state="normal" if log else "disabled",
+                        text="Include the log of the last run (file names, service, model and errors - "
+                             "never your API key)").pack(anchor="w")
+        ttk.Label(frame, style="Hint.TLabel", wraplength=460, justify="left",
+                  text="Open on GitHub fills in a new issue in your browser - you check it and submit "
+                       "it there (needs a free GitHub account). Or copy it and send it any way you "
+                       "like.").pack(anchor="w", pady=(6, 8))
+
+        def report() -> tuple[str, str]:
+            return feedback_report(kind.get(), text.get("1.0", "end"), self.endpoint.get().strip(),
+                                   self.model.get().strip(), log if with_log.get() else None)
+
+        def to_github():
+            webbrowser.open(issue_url(*report()))
+            win.destroy()
+
+        def to_clipboard():
+            title, body = report()
+            self.root.clipboard_clear()
+            self.root.clipboard_append(f"{title}\n\n{body}")
+            self.status.config(text="Feedback copied to the clipboard")
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x")
+        ttk.Button(row, text="Open on GitHub", command=to_github).pack(side="left")
+        ttk.Button(row, text="Copy to clipboard", command=to_clipboard).pack(side="left", padx=6)
+        ttk.Button(row, text="Cancel", command=win.destroy).pack(side="right")
+        text.focus_set()
+        self.feedback_window = win  # for tests
 
     def on_close(self) -> None:
         self.remember()

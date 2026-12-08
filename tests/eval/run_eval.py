@@ -9,7 +9,7 @@ app's real pipeline, then check them - and optionally have an AI judge compare v
 
 It uses the connection saved in the app (endpoint, key, model) - with freellmapi that costs
 nothing. --endpoint / --model override it. The judge is off unless --judge MODEL is given; it
-runs on the same connection, so a paid model there costs money.
+runs on the same connection (a free model there costs nothing).
 Results: .claude/hillclimb/subtitles-vi-<model>/<variant>/  (results.jsonl, errors.jsonl, traces/)
 """
 from __future__ import annotations
@@ -111,7 +111,7 @@ def app_settings(endpoint: str | None, model: str | None) -> S.Settings:
 
 
 def flow_dir(settings: S.Settings) -> Path:
-    slug = re.sub(r"[^A-Za-z0-9.]+", "-", settings.model or S.DEFAULT_MODEL).strip("-")
+    slug = re.sub(r"[^A-Za-z0-9.]+", "-", settings.model_id()).strip("-")
     return ROOT / ".claude" / "hillclimb" / f"subtitles-vi-{slug}"
 
 
@@ -217,8 +217,7 @@ def candidate_block(tag: str, scene: dict, out: list) -> str:
 def call_judge(judge: S.Translator, user: str, schema: dict) -> dict:
     system = JUDGE_SYSTEM.format(criteria="\n".join(f"- {k}: {v}" for k, v in CRITERIA.items()))
     shape = json.dumps(schema["properties"], ensure_ascii=False)
-    data = S.parse_reply(judge.ask(system, f"{user}\n\nJSON fields: {shape}", "medium",
-                                   json_reply=True, schema=schema))
+    data = S.parse_reply(judge.ask(system, f"{user}\n\nJSON fields: {shape}", json_reply=True))
     if not isinstance(data, dict):
         raise ValueError("judge reply is not a JSON object")
     ev = data.get("evidence", "")  # weaker models sometimes return a list or an object here
@@ -279,7 +278,7 @@ def run(args) -> None:
     lock = threading.Lock()
     jobs = [(s, r) for r in range(args.reps) for s in scenes if (s["id"], r) not in done]
     print(f"{args.variant}: {len(jobs)} scene-runs to do ({len(done)} already done), model "
-          f"{settings.model or S.DEFAULT_MODEL} @ {settings.endpoint or 'Anthropic API'}, "
+          f"{settings.model_id()} @ {S.normalize_endpoint(settings.endpoint)}, "
           f"judge: {args.judge or 'off'}")
 
     def one(scene, rep):
@@ -304,10 +303,8 @@ def run(args) -> None:
         u = run_["usage"]
         row = {"prompt_id": scene["id"], "rep": rep, "prompt": scene["title"],
                "tags": [scene["film"], *scene["tags"]],
-               "model": (run_["served"] or [settings.model or S.DEFAULT_MODEL])[0],
-               "usage": {"input_tokens": u["input"], "output_tokens": u["output"],
-                         "cache_read_input_tokens": u["cache_read"],
-                         "cache_creation_input_tokens": u["cache_write"]},
+               "model": (run_["served"] or [settings.model_id()])[0],
+               "usage": {"input_tokens": u["input"], "output_tokens": u["output"]},
                "status": "ok", "latency_s": run_["latency_s"],
                "grade": grade, "explanation": explanation, "meta": meta}
         trace = [{"role": "system", "content": run_["system"]},
@@ -412,7 +409,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--variant", default="baseline", help="baseline or v1, v2, ...")
-    ap.add_argument("--endpoint", help="override the endpoint saved in the app ('' = Anthropic API)")
+    ap.add_argument("--endpoint", help="override the endpoint saved in the app")
     ap.add_argument("--model", help="override the model saved in the app")
     ap.add_argument("--judge", metavar="MODEL", help="blind A/B judge model on the same connection (default: off)")
     ap.add_argument("--reps", type=int, default=1)
