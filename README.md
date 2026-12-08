@@ -1,12 +1,12 @@
-# SubTrans
+# Movietsub
 
-Translates `.srt` subtitles into natural Vietnamese using **free** AI models. It works with any OpenAI-compatible service. The two it's set up for are freellmapi running on your PC (the default) and [OpenRouter](https://openrouter.ai)'s free models. With those, translating costs nothing. Windows app plus a command-line version.
+Translates `.srt` subtitles into natural Vietnamese using **free** AI models. It works with any OpenAI-compatible service. The two it's set up for are freellmapi running on your PC (the default) and [OpenRouter](https://openrouter.ai)'s free models. With those, translating costs nothing. Windows app plus a command-line version. (Called SubTrans before 2.1. Its settings are carried over automatically.)
 
 ## Quick start
 
-1. Download `SubTrans.exe` from the [Releases](../../releases) page. Nothing to install.
+1. Download `Movietsub.exe` from the [Releases](../../releases) page. Nothing to install.
 2. Start freellmapi, or get a free OpenRouter key at openrouter.ai/keys.
-3. Open SubTrans. Leave the endpoint as it is for freellmapi, or pick `https://openrouter.ai/api/v1`. Paste your key.
+3. Open Movietsub. Leave the endpoint as it is for freellmapi, or pick `https://openrouter.ai/api/v1`. Paste your key.
 4. Drop `.srt` files into the window and click **Translate**. `Movie.en.srt` becomes `Movie.vi.srt` in the same folder.
 
 Free models are weaker than paid ones, so the app does a lot of the work for them:
@@ -19,10 +19,10 @@ Timings are copied from the source untouched, so the result stays in sync with a
 
 ## App
 
-You can also drop `.srt` files straight onto `SubTrans.exe`, which starts translating right away.
+You can also drop `.srt` files straight onto `Movietsub.exe`, which starts translating right away.
 
 - Drag `.srt` files or whole folders into the window from File Explorer or VS Code, or use **Add files...**. Folder drops skip `.vi.srt` files that are already translated.
-- Set up the **AI service**. Each endpoint remembers its own key and model in `%APPDATA%\SubTrans\config.json`.
+- Set up the **AI service**. Each endpoint remembers its own key and model in `%APPDATA%\Movietsub\config.json`.
 
   | Service | Endpoint | API key | Model |
   |---|---|---|---|
@@ -40,7 +40,7 @@ You can also drop `.srt` files straight onto `SubTrans.exe`, which starts transl
 Free tiers limit how many requests you can make, so the app sends 4 at a time and retries when told to slow down. A feature film takes roughly 10–20 minutes on freellmapi. The time depends mostly on how fast the free providers behind it answer.
 
 - **OpenRouter**'s free models allowed 50 requests a day at the time of writing (1000 if you have ever bought $10 of credits), and at most 20 a minute. On OpenRouter the app therefore sends 40 cues per request instead of 20, so a typical film needs about 40 requests. To use free models, OpenRouter's [privacy settings](https://openrouter.ai/settings/privacy) must allow free endpoints. The app tells you if they don't.
-- **When a daily quota runs out**, the app stops at once instead of failing every remaining batch. Finished batches are kept in `%APPDATA%\SubTrans\cache`. Translate the same file again later, and it picks up where it stopped. The cache is deleted once the file is done, and anything left over for 30 days is removed. Cancel works the same way.
+- **When a daily quota runs out**, the app stops at once instead of failing every remaining batch. Finished batches are kept in `%APPDATA%\Movietsub\cache`. Translate the same file again later, and it picks up where it stopped. The cache is deleted once the file is done, and anything left over for 30 days is removed. Cancel works the same way.
 - **If more than 30% of the lines fail**, nothing is written, and an existing `.vi.srt` is never overwritten by a broken run. With fewer failures, the failed lines keep the English text and are listed in the log.
 - Lines longer than 42 characters are split over two lines.
 
@@ -48,10 +48,10 @@ Free tiers limit how many requests you can make, so the app sends 4 at a time an
 
 ```
 pip install -r requirements.txt
-python subtrans.py "Movie.2026.1080p.en.srt" --api-key KEY      # freellmapi desktop, model auto
-python subtrans.py movie.srt --api-key KEY --model auto:smart
-python subtrans.py movie.srt --endpoint https://openrouter.ai/api/v1 --api-key KEY
-python subtrans.py --list-models --endpoint https://openrouter.ai/api/v1 --api-key KEY
+python movietsub.py "Movie.2026.1080p.en.srt" --api-key KEY      # freellmapi desktop, model auto
+python movietsub.py movie.srt --api-key KEY --model auto:smart
+python movietsub.py movie.srt --endpoint https://openrouter.ai/api/v1 --api-key KEY
+python movietsub.py --list-models --endpoint https://openrouter.ai/api/v1 --api-key KEY
 ```
 
 `translate.bat` is a drag-and-drop shortcut for the command-line version. The key can also come from `OPENROUTER_API_KEY` or `OPENAI_API_KEY`.
@@ -82,7 +82,7 @@ Results go to `.claude/hillclimb/`.
 ```
 python -m unittest discover -s tests          # offline: fake model and fake local services
 python -m venv .build && .build\Scripts\pip install -r requirements.txt pyinstaller
-.build\Scripts\python -m PyInstaller --onefile --windowed --name SubTrans gui.py
+.build\Scripts\python -m PyInstaller --onefile --windowed --name Movietsub gui.py
 ```
 
 Build from a clean venv. Otherwise PyInstaller bundles every large package in your global Python, such as torch.

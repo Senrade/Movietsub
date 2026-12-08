@@ -17,8 +17,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import subtrans  # noqa: E402
-from subtrans import (  # noqa: E402
+import movietsub  # noqa: E402
+from movietsub import (  # noqa: E402
     BRIEF_PROMPT, DEFAULT_ENDPOINT, APIError, Cancelled, Settings, Translator, default_output,
     format_srt, friendly_error, is_song, make_batches, parse_srt, read_text, translate_file,
 )
@@ -135,13 +135,13 @@ class ParseTests(unittest.TestCase):
 
     def test_ads(self):
         cues = parse_srt(read_text(TOGETHER))
-        self.assertEqual([c.text for c in cues if subtrans.is_ad(c.text)],
+        self.assertEqual([c.text for c in cues if movietsub.is_ad(c.text)],
                          ["Downloaded from\nYTS.MX", "Official YIFY movies site:\nYTS.MX"])
         self.assertEqual(default_output(TOGETHER).name, "Together (2025).vi.srt")
-        self.assertFalse(any(subtrans.is_ad(c.text) for c in parse_srt(read_text(SAMPLE))))
+        self.assertFalse(any(movietsub.is_ad(c.text) for c in parse_srt(read_text(SAMPLE))))
 
     def test_long_single_lines_are_split(self):
-        c = subtrans.clean
+        c = movietsub.clean
         long = "Và khi nó kết thúc, cuộc đời tao cũng bị đình trệ."  # 51 chars, from a free model
         self.assertEqual(c(long), "Và khi nó kết thúc,\ncuộc đời tao cũng bị đình trệ.")
         self.assertTrue(all(len(line) <= 42 for line in c(long).split("\n")))
@@ -157,7 +157,7 @@ class QualityGuardTests(unittest.TestCase):
     asked for again instead of being written to the file."""
 
     def test_bad_translation(self):
-        b = subtrans.bad_translation
+        b = movietsub.bad_translation
         self.assertEqual(b("Where are you going tonight?", "Where are you going tonight?"), "left in English")
         self.assertEqual(b("<i>I said no way, man.</i>", "<i>I said no way, man.</i>"), "left in English")
         self.assertEqual(b("Where are you going?", "Anh đi 哪里 vậy?"), "another language")
@@ -179,7 +179,7 @@ class QualityGuardTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         retry = calls[1][1].split("<translate>")[1].split("</translate>")[0]
         self.assertEqual(sorted(json.loads(l)["id"] for l in retry.strip().splitlines()), [2, 3])
-        self.assertEqual(done[1], subtrans.clean("VỊ " + cues[1].text))
+        self.assertEqual(done[1], movietsub.clean("VỊ " + cues[1].text))
 
     def test_stubborn_english_counts_as_failed(self):
         tr = Translator(Settings(api_key="k"))
@@ -206,7 +206,7 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual((self.tr.model, self.tr.batch, self.tr.workers), ("auto", 20, 4))
         o = Translator(Settings(endpoint="https://openrouter.ai/api/v1/", api_key="k"))
         self.assertEqual((o.model, o.batch), ("openrouter/free", 40))  # 50 free requests a day
-        with self.assertRaises(subtrans.SetupError) as cm:
+        with self.assertRaises(movietsub.SetupError) as cm:
             Translator(Settings(endpoint="https://api.example.com/v1"))  # no default model
         self.assertIn("Load models", friendly_error(cm.exception))
 
@@ -258,10 +258,10 @@ class TranslatorTests(unittest.TestCase):
         self.assertIn("isn't free", friendly_error(APIError(402, "credits")))
         self.assertIn("settings/privacy", friendly_error(APIError(404, "No endpoints found matching your data policy")))
         self.assertIn("Progress is saved", friendly_error(APIError(429, "limit", quota=True)))
-        self.assertIn("internet", friendly_error(subtrans.ConnectionFailed("refused")))
+        self.assertIn("internet", friendly_error(movietsub.ConnectionFailed("refused")))
 
     def test_parse_reply(self):
-        p = subtrans.parse_reply
+        p = movietsub.parse_reply
         self.assertEqual(p('{"a": 1}'), {"a": 1})
         self.assertEqual(p('<think>{"no": 1}</think> ok ```json\n{"a": 2}\n``` bye'), {"a": 2})
         self.assertEqual(p('[{"id": 1}]'), [{"id": 1}])
@@ -292,7 +292,7 @@ class TranslateFileTests(unittest.TestCase):
             if is_song(a.text):
                 self.assertEqual(b.text, a.text)  # lyrics untouched
             else:
-                self.assertEqual(b.text, subtrans.clean("VỊ " + a.text))
+                self.assertEqual(b.text, movietsub.clean("VỊ " + a.text))
         self.assertTrue(any("32 song cues kept" in l for l in logs), logs[:2])
 
     def test_translate_songs_option(self):
@@ -305,7 +305,7 @@ class TranslateFileTests(unittest.TestCase):
             translate_file(Translator(Settings(api_key="k", limit=20)), SAMPLE, Path(d) / "o.srt",
                            log=lambda s: None)
         system = calls[1][0]
-        self.assertIn(subtrans.SONG_KEEP, system)
+        self.assertIn(movietsub.SONG_KEEP, system)
         self.assertIn("<translation_brief>\nBRIEF\n</translation_brief>", system)
 
     def test_cancel(self):
@@ -346,7 +346,7 @@ class TranslateFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, fake_model(ask=lambda *a, **k: "garbage"):
             dst = Path(d) / "Kohen.vi.srt"
             dst.write_text("GOOD TRANSLATION", encoding="utf-8")
-            with self.assertRaises(subtrans.TranslationFailed) as cm:
+            with self.assertRaises(movietsub.TranslationFailed) as cm:
                 translate_file(tr, SAMPLE, dst, log=lambda s: None)
             self.assertEqual(dst.read_text(encoding="utf-8"), "GOOD TRANSLATION")
         self.assertIn("Nothing was saved", str(cm.exception))
@@ -362,7 +362,7 @@ class TranslateFileTests(unittest.TestCase):
 
 class TitleTests(unittest.TestCase):
     def test_guess_title(self):
-        g = lambda n: subtrans.guess_title(Path(n))  # noqa: E731
+        g = lambda n: movietsub.guess_title(Path(n))  # noqa: E731
         self.assertEqual(g("Obsession.2026.1080p.en.srt"), "Obsession (2026)")
         self.assertEqual(g("Together (2025)-en.srt"), "Together (2025)")
         self.assertEqual(g("Kohen-en.srt"), "Kohen")
@@ -420,10 +420,10 @@ class ResumeTests(unittest.TestCase):
     def test_different_title_or_model_does_not_reuse(self):
         with tempfile.TemporaryDirectory() as d:
             t1 = Translator(Settings(api_key="k", cache_dir=d))
-            a = subtrans.cache_path(t1, SAMPLE, "A")
-            self.assertNotEqual(a, subtrans.cache_path(t1, SAMPLE, "B"))
-            self.assertNotEqual(a, subtrans.cache_path(Translator(Settings(api_key="k", cache_dir=d, model="m")), SAMPLE, "A"))
-            self.assertIsNone(subtrans.cache_path(Translator(Settings(api_key="k")), SAMPLE, "A"))
+            a = movietsub.cache_path(t1, SAMPLE, "A")
+            self.assertNotEqual(a, movietsub.cache_path(t1, SAMPLE, "B"))
+            self.assertNotEqual(a, movietsub.cache_path(Translator(Settings(api_key="k", cache_dir=d, model="m")), SAMPLE, "A"))
+            self.assertIsNone(movietsub.cache_path(Translator(Settings(api_key="k")), SAMPLE, "A"))
 
 
 # ------------------------------------------------------------------ fake service over real HTTP
@@ -643,7 +643,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_rate_limit_is_retried(self):
         svc = self.service(fail_first=2, retry_after="0")
-        c = subtrans.OpenAICompat(svc.url + "/v1", "secret-token")
+        c = movietsub.OpenAICompat(svc.url + "/v1", "secret-token")
         r = c.chat({"model": "auto", "messages": [{"role": "system", "content": "lead subtitler"},
                                                   {"role": "user", "content": "x"}]})
         self.assertEqual(r["choices"][0]["message"]["content"], "BRIEF")
@@ -651,20 +651,20 @@ class ServiceTests(unittest.TestCase):
 
     def test_web_page_and_errors(self):
         svc = self.service(web_pages=True)
-        with self.assertRaises(subtrans.NotAnAPI):
-            subtrans.OpenAICompat(svc.url + "/models/chat", "secret-token").models()
+        with self.assertRaises(movietsub.NotAnAPI):
+            movietsub.OpenAICompat(svc.url + "/models/chat", "secret-token").models()
         with self.assertRaises(APIError) as cm:
-            subtrans.OpenAICompat(svc.url + "/v1", "wrong").models()
+            movietsub.OpenAICompat(svc.url + "/v1", "wrong").models()
         self.assertEqual(cm.exception.status_code, 401)
         self.assertIn("bad token", cm.exception.message)
 
     def test_unreachable(self):
-        c = subtrans.OpenAICompat("http://127.0.0.1:9/v1", "k", timeout=2, max_retries=0)
-        with self.assertRaises(subtrans.ConnectionFailed):
+        c = movietsub.OpenAICompat("http://127.0.0.1:9/v1", "k", timeout=2, max_retries=0)
+        with self.assertRaises(movietsub.ConnectionFailed):
             c.models()
 
     def test_endpoint_normalization(self):
-        n = subtrans.normalize_endpoint
+        n = movietsub.normalize_endpoint
         self.assertEqual(n(None), DEFAULT_ENDPOINT)
         self.assertEqual(n("http://localhost:31415/models/chat"), "http://localhost:31415/v1")
         self.assertEqual(n("localhost:31415"), "http://localhost:31415/v1")
@@ -683,10 +683,10 @@ class ServiceTests(unittest.TestCase):
         svc = self.service(web_pages=True)
         tr = Translator(Settings(endpoint=svc.url, api_key="secret-token"))
         tr.endpoint = svc.url + "/models/chat"  # as if a remote URL couldn't be fixed up
-        tr.client = subtrans.OpenAICompat(tr.endpoint, "secret-token", max_retries=0)
+        tr.client = movietsub.OpenAICompat(tr.endpoint, "secret-token", max_retries=0)
         dst = self.d / "Kohen.vi.srt"
         dst.write_text("GOOD TRANSLATION", encoding="utf-8")
-        with self.assertRaises(subtrans.EndpointError) as cm:
+        with self.assertRaises(movietsub.EndpointError) as cm:
             translate_file(tr, SAMPLE, dst, log=lambda s: None)
         self.assertEqual(dst.read_text(encoding="utf-8"), "GOOD TRANSLATION")
         self.assertIn("/v1", friendly_error(cm.exception))
@@ -837,7 +837,7 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(url.startswith("https://github.com/Senrade/Movietsub/issues/new?"))
         self.assertEqual(q["title"][0], "[Bad translation] Line 12 uses 'bạn' between a married couple.")
         self.assertIn("3 cues kept in English", q["body"][0])
-        self.assertIn(f"SubTrans {subtrans.__version__}", q["body"][0])
+        self.assertIn(f"Movietsub {movietsub.__version__}", q["body"][0])
         self.assertNotIn("sk-secret-key", url)
 
     def test_feedback_url_stays_short(self):
@@ -889,11 +889,22 @@ class GuiTests(unittest.TestCase):
 class LightweightTests(unittest.TestCase):
     def test_no_sdk_at_all(self):
         import subprocess
-        code = ("import sys; sys.path.insert(0, r'%s'); import gui, subtrans; "
+        code = ("import sys; sys.path.insert(0, r'%s'); import gui, movietsub; "
                 "print(any(m.split('.')[0] in ('anthropic', 'openai', 'httpx', 'httpx2', 'requests') "
                 "for m in sys.modules))" % ROOT)
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "False", out.stderr)
+
+    def test_settings_of_the_old_app_name_are_carried_over(self):
+        import gui
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "SubTrans" / "config.json"
+            old.parent.mkdir()
+            old.write_text(json.dumps({"endpoint": "x", "connections": {"x": {"api_key": "k"}}}), encoding="utf-8")
+            with mock.patch.object(gui, "CONFIG", Path(d) / "Movietsub" / "config.json"):
+                self.assertEqual(gui.load_config()["connections"]["x"]["api_key"], "k")
+                gui.save_config({"endpoint": "y"})
+                self.assertEqual(gui.load_config(), {"endpoint": "y"})  # the new one wins from then on
 
     def test_old_config_is_carried_over_without_paid_connections(self):
         import gui

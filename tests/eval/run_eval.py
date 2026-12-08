@@ -1,4 +1,4 @@
-"""SubTrans quality eval: translate the approved hard scenes (tests/eval/scenes.json) with the
+"""Movietsub quality eval: translate the approved hard scenes (tests/eval/scenes.json) with the
 app's real pipeline, then check them - and optionally have an AI judge compare versions.
 
   python tests/eval/run_eval.py --variant baseline --reps 1              # current version
@@ -29,7 +29,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
-import subtrans as S  # noqa: E402  - the app itself: the eval runs its real pipeline
+import movietsub as S  # noqa: E402  - the app itself: the eval runs its real pipeline
 import scenes as SC  # noqa: E402
 
 MAX_LINE_OK = 46  # the prompt asks for "about 42"; a few characters over is not a defect

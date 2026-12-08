@@ -1,4 +1,4 @@
-"""SubTrans - window version of subtrans.py (drag .srt files in, get Vietnamese .srt files out).
+"""Movietsub - window version of movietsub.py (drag .srt files in, get Vietnamese .srt files out).
 
     python gui.py [files...]      files given on the command line (or dropped on the .exe)
                                   are added to the list and translated right away
@@ -21,10 +21,10 @@ from urllib.parse import quote, unquote, urlparse
 
 from tkinterdnd2 import DND_FILES, DND_TEXT, TkinterDnD
 
-from subtrans import (DEFAULT_ENDPOINT, SERVICES, Cancelled, Settings, Translator, __version__,
+from movietsub import (DEFAULT_ENDPOINT, SERVICES, Cancelled, Settings, Translator, __version__,
                       default_model, default_output, friendly_error, guess_title, translate_file)
 
-APP = "SubTrans"
+APP = "Movietsub"
 CONFIG = Path(os.environ.get("APPDATA", Path.home())) / APP / "config.json"
 ISSUES = "https://github.com/Senrade/Movietsub/issues/new"
 FEEDBACK_KINDS = ["Bad translation", "Something doesn't work", "Idea / request"]
@@ -37,7 +37,7 @@ def feedback_report(kind: str, message: str, endpoint: str, model: str, log: str
     first = message.strip().splitlines()[0][:70] if message.strip() else ""
     title = f"[{kind}] {first}".strip()
     body = [message.strip() or "(no message)", "", "---",
-            f"SubTrans {__version__} on {platform.system()} {platform.release()}",
+            f"Movietsub {__version__} on {platform.system()} {platform.release()}",
             f"Service: {endpoint or DEFAULT_ENDPOINT} - model: {model or '(default)'}"]
     if log and log.strip():
         lines = log.strip().splitlines()[-LOG_LINES:]
@@ -61,8 +61,10 @@ def preset_models(endpoint: str) -> list[str]:
 
 
 def load_config() -> dict:
+    """The saved settings; on first start, those of the app's earlier name (SubTrans)."""
+    old = CONFIG.parent.parent / "SubTrans" / CONFIG.name
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
+        return json.loads((CONFIG if CONFIG.exists() or not old.exists() else old).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 

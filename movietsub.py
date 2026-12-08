@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""subtrans - translate .srt subtitles into natural Vietnamese with free AI models, through any
+"""movietsub - translate .srt subtitles into natural Vietnamese with free AI models, through any
 OpenAI-compatible service: a local freellmapi (default), OpenRouter's free models, and so on.
 
-    python subtrans.py "Movie.2026.1080p.en.srt"      -> Movie.2026.1080p.vi.srt  (freellmapi)
-    python subtrans.py movie.srt --api-key KEY --model auto:smart
-    python subtrans.py movie.srt --endpoint https://openrouter.ai/api/v1 --api-key KEY
+    python movietsub.py "Movie.2026.1080p.en.srt"      -> Movie.2026.1080p.vi.srt  (freellmapi)
+    python movietsub.py movie.srt --api-key KEY --model auto:smart
+    python movietsub.py movie.srt --endpoint https://openrouter.ai/api/v1 --api-key KEY
 
 Timings are copied from the source file untouched; only the text is translated. Song lyrics
 (cues marked with ♪) are kept in the original language unless --translate-songs is given.
 The movie title is guessed from the file name, and an unfinished run (cancelled, or stopped by
 a free tier's daily limit) resumes where it stopped. Key: --api-key, or OPENROUTER_API_KEY /
-OPENAI_API_KEY. For the window version run gui.py (or SubTrans.exe).
+OPENAI_API_KEY. For the window version run gui.py (or Movietsub.exe).
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 # Free services that speak the OpenAI chat API (name, API address).
 SERVICES = [
@@ -433,7 +433,7 @@ class OpenAICompat:
     def __init__(self, base_url: str, api_key: str | None, timeout: float = 600, max_retries: int = 4):
         self.base, self.timeout, self.max_retries = base_url.rstrip("/"), timeout, max_retries
         self.headers = {"content-type": "application/json", "accept": "application/json",
-                        "user-agent": "SubTrans", "x-title": "SubTrans"}
+                        "user-agent": "Movietsub", "x-title": "Movietsub"}
         if api_key:
             self.headers["authorization"] = f"Bearer {api_key}"
         local = re.match(r"https?://(localhost|127\.)", self.base)
@@ -971,7 +971,7 @@ def friendly_error(e: BaseException | None, tr: Translator | None = None) -> str
 
 
 def default_cache_dir() -> Path:
-    return Path(os.environ.get("APPDATA", Path.home())) / "SubTrans" / "cache"
+    return Path(os.environ.get("APPDATA", Path.home())) / "Movietsub" / "cache"
 
 
 # ---------------------------------------------------------------- CLI

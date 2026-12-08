@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from subtrans import is_ad, is_song, parse_srt, read_text  # noqa: E402
+from movietsub import is_ad, is_song, parse_srt, read_text  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -31,7 +31,7 @@ def load():
 
 def titles() -> dict:
     """Each film's title as the app guesses it from the file name (sent to the AI as context)."""
-    from subtrans import guess_title  # noqa: PLC0415
+    from movietsub import guess_title  # noqa: PLC0415
     data = json.loads((HERE / "scenes.json").read_text(encoding="utf-8"))
     return {k: guess_title(ROOT / p) for k, p in data["films"].items()}
 
